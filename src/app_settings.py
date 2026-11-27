@@ -48,6 +48,22 @@ def load_saved_api_key(path=None):
     return False
 
 
+def clear_active_api_key():
+    """Deactivate the key for this process (the saved settings.json key
+    is left intact so the UI toggle can flip it back on without re-pasting).
+    """
+    os.environ.pop("ANTHROPIC_API_KEY", None)
+
+
+def activate_saved_api_key(path=None):
+    """Load the saved key (if any) into os.environ. Returns True on success."""
+    key = (read_settings(path).get("anthropic_api_key") or "").strip()
+    if key:
+        os.environ["ANTHROPIC_API_KEY"] = key
+        return True
+    return False
+
+
 def save_api_key(key, path=None):
     """Persist the key (0600 perms) and activate it for this process.
 

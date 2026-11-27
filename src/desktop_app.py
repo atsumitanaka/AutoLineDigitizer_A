@@ -43,6 +43,17 @@ except Exception as e:
     print(f"ChartDete custom models not available: {e}")
 
 import flet as ft
+try:
+    # Separate package since Flet 1.x; absent in some dev envs — guard the import
+    # so the app still starts without wpd-auto when the wheel isn't installed.
+    from flet_webview import WebView as _FletWebView
+    FLET_WEBVIEW_AVAILABLE = True
+except Exception as _wv_err:
+    _FletWebView = None
+    FLET_WEBVIEW_AVAILABLE = False
+    print(f"flet-webview not available: {_wv_err}")
+
+WPD_AUTO_URL = "http://starryai.nims.go.jp/wpd-auto/"
 import cv2
 import numpy as np
 import json
@@ -58,7 +69,9 @@ from pathlib import Path
 
 from smart_axis_extractor import SmartAxisExtractor
 import app_settings
-from app_settings import load_saved_api_key, save_api_key
+from app_settings import (load_saved_api_key, save_api_key,
+                          clear_active_api_key, activate_saved_api_key,
+                          read_settings)
 
 # Activate a previously-saved Anthropic key (env var wins) before any of the
 # VLM/KMDS components check for one.
@@ -844,10 +857,20 @@ class LineFormerApp:
         return buf.getvalue()
 
     def draw_points_on_image(self, img, data_series, axis_config=None, highlight_line_idx=None):
-        import line_utils
         result_img = img.copy()
         num_lines = len(data_series)
-        colors = list(line_utils.get_distinct_colors(num_lines))
+        try:
+            import line_utils
+            colors = list(line_utils.get_distinct_colors(num_lines))
+        except Exception:
+            # line_utils depends on matplotlib/scipy/bresenham; fall back to an
+            # HSV fan so Step 5 still renders when those are missing.
+            colors = []
+            for i in range(max(num_lines, 1)):
+                hue = int(180 * i / max(num_lines, 1))
+                hsv = np.uint8([[[hue, 220, 230]]])
+                bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0]
+                colors.append((int(bgr[0]), int(bgr[1]), int(bgr[2])))
         markers = [cv2.MARKER_CROSS, cv2.MARKER_DIAMOND, cv2.MARKER_SQUARE,
                    cv2.MARKER_TRIANGLE_UP, cv2.MARKER_TRIANGLE_DOWN, cv2.MARKER_STAR]
         for line_idx, series in enumerate(data_series):
@@ -2003,7 +2026,7 @@ def main(page: ft.Page):
         if app.selected_line_idx is None or app.edit_mode is None:
             return
         try:
-            lx, ly = e.local_x, e.local_y
+            lx, ly = e.local_position.x, e.local_position.y
         except Exception:
             return
         c = to_pixel_coords(lx, ly)
@@ -2022,7 +2045,7 @@ def main(page: ft.Page):
         if app.selected_line_idx is None or app.edit_mode != "erase":
             return
         try:
-            lx, ly = e.local_x, e.local_y
+            lx, ly = e.local_position.x, e.local_position.y
         except Exception:
             return
         c = to_pixel_coords(lx, ly)
@@ -2036,7 +2059,7 @@ def main(page: ft.Page):
 
     def on_canvas_hover(e):
         try:
-            _update_loupe(e.local_x, e.local_y)
+            _update_loupe(e.local_position.x, e.local_position.y)
         except Exception:
             pass
 
@@ -2327,6 +2350,17 @@ def main(page: ft.Page):
     def on_keyboard(e: ft.KeyboardEvent):
         if e.key == "V" and (e.meta or e.ctrl):
             paste_from_clipboard()
+            return
+        # Jump between step cards: PgDn / PgUp (and Ctrl+Down / Ctrl+Up as
+        # a laptop-friendly fallback where PgDn isn't on the keyboard).
+        if e.key in ("Page Down", "PageDown", "Page_Down"):
+            _jump_relative(+1)
+        elif e.key in ("Page Up", "PageUp", "Page_Up"):
+            _jump_relative(-1)
+        elif e.key == "Arrow Down" and (e.meta or e.ctrl):
+            _jump_relative(+1)
+        elif e.key == "Arrow Up" and (e.meta or e.ctrl):
+            _jump_relative(-1)
 
     page.on_keyboard_event = on_keyboard
     file_picker = ft.FilePicker()  # Flet 1.1: on_result no longer fires from pick_files()
@@ -2536,6 +2570,7 @@ def main(page: ft.Page):
             kmds_panel.visible = True
             open_record_btn.disabled = False
             _update_paper_info()
+            _refresh_paper_summary(silent=True)
             process_status_text.value = (process_status_text.value +
                                          "  ·  reusing saved KMDS metadata")
         except Exception as ex:  # noqa: BLE001
@@ -2565,30 +2600,44 @@ def main(page: ft.Page):
 
     # ---- Recrop: adjust a figure's crop from its source PDF page ----
     recrop_state = {"page_img": None, "full_page": None, "zoom": 1.0,
-                    "disp_scale": 1.0, "start": None, "box": None}
+                    "disp_scale": 1.0, "start": None, "box": None,
+                    "disp_h": 0}
     RECROP_DISP_W = 760
 
+    # Static base image (set once when the dialog opens) + a positioned
+    # overlay Container that acts as the selection rectangle. Avoids the
+    # re-encode-every-frame jitter of drawing with cv2.rectangle on each
+    # pan update.
     recrop_image = ft.Image(src="", width=RECROP_DISP_W, fit=ft.BoxFit.FIT_WIDTH)
+    recrop_rect = ft.Container(
+        left=0, top=0, width=0, height=0,
+        border=ft.Border.all(2, "#3B6FE0"),
+        bgcolor="#3B6FE033",  # translucent fill
+    )
+    recrop_stack = ft.Stack([recrop_image, recrop_rect],
+                             width=RECROP_DISP_W, height=400)
     recrop_status = ft.Text("Drag a rectangle over the chart, then Apply crop.",
                             size=12, color=INK_3)
     recrop_dialog = ft.AlertDialog(modal=True, title=ft.Text("Recrop figure"))
 
     def _render_recrop_overlay():
-        base = recrop_state["page_img"]
-        if base is None:
-            return
-        disp = base.copy()
+        """Reposition the overlay Container only — no image re-encode."""
         box = recrop_state["box"]
-        if box is not None:
+        if box is None:
+            recrop_rect.width = 0
+            recrop_rect.height = 0
+        else:
             x0, y0, x1, y1 = box
-            cv2.rectangle(disp, (int(x0), int(y0)), (int(x1), int(y1)),
-                          (0, 0, 255), 2)
-        recrop_image.src = image_to_base64(cv2.cvtColor(disp, cv2.COLOR_BGR2RGB))
+            recrop_rect.left = float(x0)
+            recrop_rect.top = float(y0)
+            recrop_rect.width = max(0.0, float(x1 - x0))
+            recrop_rect.height = max(0.0, float(y1 - y0))
         page.update()
 
     def on_recrop_pan_start(e):
-        recrop_state["start"] = (e.local_x, e.local_y)
+        recrop_state["start"] = (e.local_position.x, e.local_position.y)
         recrop_state["box"] = None
+        _render_recrop_overlay()
 
     def on_recrop_pan_update(e):
         if recrop_state["start"] is None:
@@ -2598,8 +2647,8 @@ def main(page: ft.Page):
             return
         H, W = base.shape[:2]
         sx, sy = recrop_state["start"]
-        x0, x1 = sorted((sx, e.local_x))
-        y0, y1 = sorted((sy, e.local_y))
+        x0, x1 = sorted((sx, e.local_position.x))
+        y0, y1 = sorted((sy, e.local_position.y))
         x0 = max(0, min(W - 1, x0)); x1 = max(0, min(W - 1, x1))
         y0 = max(0, min(H - 1, y0)); y1 = max(0, min(H - 1, y1))
         recrop_state["box"] = (x0, y0, x1, y1)
@@ -2676,10 +2725,17 @@ def main(page: ft.Page):
             disp_img = cv2.resize(full_page, (RECROP_DISP_W, max(1, int(H * disp_scale))),
                                   interpolation=cv2.INTER_AREA)
             recrop_state["full_page"] = full_page       # high-res, cropped from
-            recrop_state["page_img"] = disp_img          # display + gesture overlay
+            recrop_state["page_img"] = disp_img          # display (for bounds only)
             recrop_state["zoom"] = zoom
             recrop_state["disp_scale"] = disp_scale
             recrop_state["start"] = None
+            disp_h = disp_img.shape[0]
+            recrop_state["disp_h"] = disp_h
+            # Load the base image ONCE (no per-frame re-encode) + size the Stack.
+            recrop_image.src = image_to_base64(
+                cv2.cvtColor(disp_img, cv2.COLOR_BGR2RGB))
+            recrop_image.height = disp_h
+            recrop_stack.height = disp_h
             # Pre-seed the box (in display coords) from the figure's known bbox.
             seed = None
             if meta.get("source") == "raster" and meta.get("bbox_pdf"):
@@ -2700,7 +2756,7 @@ def main(page: ft.Page):
         page.run_thread(_open_recrop)
 
     recrop_gesture = ft.GestureDetector(
-        content=recrop_image,
+        content=recrop_stack,
         on_pan_start=on_recrop_pan_start,
         on_pan_update=on_recrop_pan_update,
         drag_interval=20,
@@ -2979,6 +3035,7 @@ def main(page: ft.Page):
                 except Exception:
                     app.kmds_record = None
                 _update_paper_info()
+                _refresh_paper_summary(silent=True)
                 n_ok = summary.get("n_sections_ok", 0)
                 n_tot = summary.get("n_sections", 0)
                 elapsed = summary.get("elapsed_sec", 0)
@@ -4221,6 +4278,14 @@ def main(page: ft.Page):
         else INK_3,
     )
     api_key_save_btn = ft.OutlinedButton("Save key")
+    # Toggle: lets the user suspend Claude calls without clearing the stored
+    # key. On = env var set (SDK finds it); Off = env var popped so every
+    # VLM/KMDS call short-circuits on "ANTHROPIC_API_KEY not set".
+    api_key_enable_switch = ft.Switch(
+        label="Claude API 有効",
+        value=bool(os.environ.get("ANTHROPIC_API_KEY")),
+        tooltip=("オンで保存済みキーを有効化。オフで一時的に無効化 "
+                 "(キーは消しません)。"))
 
     # One consistent pill silhouette across every action button; per-button
     # colors (e.g. the destructive Delete Line) are set at the constructor.
@@ -4231,6 +4296,20 @@ def main(page: ft.Page):
                api_key_save_btn, kmds_save_btn, kmds_download_btn):
         _b.style = ft.ButtonStyle(shape=_btn_shape)
 
+    def _refresh_api_key_status():
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            api_key_status.value = "Key active"
+            api_key_status.color = OK
+        else:
+            has_saved = bool((read_settings().get("anthropic_api_key") or "").strip())
+            if has_saved:
+                api_key_status.value = "Disabled (saved key kept)"
+                api_key_status.color = INK_3
+            else:
+                api_key_status.value = "No key set"
+                api_key_status.color = INK_3
+        api_key_enable_switch.value = bool(os.environ.get("ANTHROPIC_API_KEY"))
+
     def on_save_api_key(_):
         key = (api_key_field.value or "").strip()
         try:
@@ -4240,18 +4319,27 @@ def main(page: ft.Page):
             page.update()
             return
         api_key_field.value = ""      # never echo the key back
-        if key:
-            api_key_status.value = "Key active"
-            api_key_status.color = OK
+        _refresh_api_key_status()
+        page.update()
+
+    def on_toggle_api_key(_):
+        if api_key_enable_switch.value:
+            # Enable: reload saved key into env. If none saved and no env key,
+            # flip back off so the switch doesn't lie about the real state.
+            if not activate_saved_api_key():
+                api_key_enable_switch.value = False
+                api_key_status.value = ("No saved key — paste one in the field "
+                                        "above and Save key first.")
+                api_key_status.color = WARN
+                page.update()
+                return
         else:
-            active = bool(os.environ.get("ANTHROPIC_API_KEY"))
-            api_key_status.value = ("Saved key cleared (env key still active)"
-                                    if active else "No key set")
-            api_key_status.color = (OK if active
-                                    else INK_3)
+            clear_active_api_key()
+        _refresh_api_key_status()
         page.update()
 
     api_key_save_btn.on_click = on_save_api_key
+    api_key_enable_switch.on_change = on_toggle_api_key
 
     settings_panel = ft.Container(
         content=ft.Column([
@@ -4265,6 +4353,7 @@ def main(page: ft.Page):
             _section_header(ft.Icons.KEY, "Claude API"),
             api_key_field,
             ft.Row([api_key_save_btn, api_key_status], spacing=8),
+            api_key_enable_switch,
             _soft_divider(),
             _section_header(ft.Icons.TUNE, "Sampling"),
             downsample_dropdown,
@@ -4316,10 +4405,10 @@ def main(page: ft.Page):
     )
     result_stack = ft.Stack([result_canvas, loupe_box])
 
-    def _card(content, pad=14):
+    def _card(content, pad=14, key=None):
         return ft.Container(content=content, padding=pad, bgcolor=SURFACE,
                             border_radius=14, border=ft.Border.all(1, RULE),
-                            shadow=_card_shadow())
+                            shadow=_card_shadow(), key=key)
 
     data_table_section = _card(ft.Column([
         ft.Row([ft.Icon(ft.Icons.TABLE_CHART_OUTLINED, size=18, color=ACCENT),
@@ -4383,16 +4472,27 @@ def main(page: ft.Page):
         authors_str = ", ".join(names)
         if len(authors_raw) > 3:
             authors_str = (authors_str + " et al.") if authors_str else "et al."
-        journal = pub.get("journal") or ""
-        year = pub.get("year") or ""
-        vol = pub.get("volume") or ""
-        issue = pub.get("issue") or ""
-        pages = pub.get("pages") or ""
-        bits = [b for b in [journal, (str(year) if year else ""),
+        # Defensive coercion: NCMRD lets any of these be dict/list, not plain
+        # strings — join() would then crash with "sequence item 0: expected str".
+        def _s(v):
+            if v is None:
+                return ""
+            if isinstance(v, (dict, list)):
+                # Pull a .name or similar if available; otherwise skip.
+                if isinstance(v, dict):
+                    return str(v.get("name") or v.get("title") or "")
+                return ""
+            return str(v)
+        journal = _s(pub.get("journal"))
+        year = _s(pub.get("year"))
+        vol = _s(pub.get("volume"))
+        issue = _s(pub.get("issue"))
+        pages = _s(pub.get("pages"))
+        bits = [b for b in [journal, year,
                              (f"vol. {vol}" if vol else ""),
                              (f"no. {issue}" if issue else ""),
                              (f"pp. {pages}" if pages else "")] if b]
-        doi = pub.get("doi") or ""
+        doi = _s(pub.get("doi"))
         paper_title_text.value = title
         paper_authors_text.value = authors_str or "(authors not extracted)"
         paper_journal_text.value = " · ".join(bits)
@@ -4488,7 +4588,7 @@ def main(page: ft.Page):
     )
 
     # Step 1: just the open-document buttons.
-    step1_card = _card(
+    step1_card = _card(key="step1", content=
         ft.Column([
             _section_header(ft.Icons.FILE_OPEN, "Step 1 · Open document"),
             ft.Row(
@@ -4527,7 +4627,7 @@ def main(page: ft.Page):
             shadow=_card_shadow())
 
     # Step 2: analyze paper — KMDS buttons + figure detector + KMDS result below.
-    step2_card = _card(
+    step2_card = _card(key="step2", content=
         ft.Column([
             _section_header(ft.Icons.AUTO_AWESOME, "Step 2 · Analyze paper"),
             ft.Row([kmds_btn, open_record_btn], **_row_opts),
@@ -4539,7 +4639,7 @@ def main(page: ft.Page):
         pad=12)
 
     # Step 3: pick & crop figure — gallery + input image preview.
-    step3_card = _card(
+    step3_card = _card(key="step3", content=
         ft.Column([
             _section_header(ft.Icons.CROP, "Step 3 · Pick & crop figure"),
             ft.Text("Pick a figure from the gallery below, then refine with Recrop.",
@@ -4557,13 +4657,522 @@ def main(page: ft.Page):
         ], spacing=8),
         pad=12)
 
-    # Step 4: review extraction + register — extraction preview + data table + upload.
-    step4_card = _card(
+    # Step 4: extract data interactively with wpd-auto embedded as a WebView.
+    # The axis-detection + data-point extraction + per-curve edit UI lives
+    # entirely in wpd-auto (served from starryai.nims.go.jp). ALD hands off
+    # the selected figure and later pulls the extracted dataset back.
+    wpd_reload_btn = ft.OutlinedButton(
+        "Reload wpd-auto", icon=ft.Icons.REFRESH,
+        tooltip="Refresh the embedded wpd-auto page (e.g. after the server was restarted).",
+        style=ft.ButtonStyle(shape=_btn_shape),
+    )
+    wpd_open_browser_btn = ft.OutlinedButton(
+        "Open in browser", icon=ft.Icons.OPEN_IN_NEW,
+        tooltip="Open the same wpd-auto session in your default browser "
+                "(useful when the embedded WebView misbehaves).",
+        style=ft.ButtonStyle(shape=_btn_shape),
+        url=WPD_AUTO_URL,
+    )
+    wpd_send_btn = ft.OutlinedButton(
+        "Send selected figure → wpd-auto", icon=ft.Icons.UPLOAD,
+        tooltip="Inject the Step 3 figure into the embedded wpd-auto "
+                "(uses wpd.imageManager.loadFromFile via a JS bridge).",
+        style=ft.ButtonStyle(shape=_btn_shape),
+    )
+    wpd_import_btn = ft.OutlinedButton(
+        "Import extracted data ← wpd-auto", icon=ft.Icons.DOWNLOAD,
+        tooltip="Pull the current wpd-auto project's curves + axes back into "
+                "ALD so it merges with the KMDS record for Starrydata3 upload.",
+        style=ft.ButtonStyle(shape=_btn_shape),
+    )
+
+    # Console-message bridge: wpd-auto's injected JS prints
+    #   console.log("ALD_IMPORT:<json>")
+    # to hand the full plot (curves + axes) back to Python. Kept in a closure
+    # so the handler can see app / data_series / etc.
+    _IMPORT_TAG = "ALD_IMPORT:"
+
+    def _on_wpd_console(e):
+        msg = getattr(e, "message", "") or ""
+        try:
+            lvl = getattr(e, "severity_level", "")
+            print(f"[wpd console] {lvl} {msg[:200]}")
+        except Exception:
+            pass
+        if not msg.startswith(_IMPORT_TAG):
+            return
+        try:
+            payload = json.loads(msg[len(_IMPORT_TAG):])
+        except Exception as ex:
+            process_status_text.value = f"wpd-auto import: JSON parse failed ({ex})."
+            page.update()
+            return
+        _ingest_wpd_payload(payload)
+
+    def _on_wpd_url_change(e):
+        """Primary bridge: the injected JS encodes the payload into
+        location.hash and we pick it up from on_url_change — console messages
+        aren't reliably forwarded by flet-webview on macOS."""
+        url = getattr(e, "url", None) or getattr(e, "data", None) or ""
+        print(f"[wpd url] {url[:160]}")
+        tag = "#" + _IMPORT_TAG
+        if tag not in url:
+            return
+        try:
+            from urllib.parse import unquote
+            raw = url.split(tag, 1)[1]
+            # Strip our seq=N suffix so stale/duplicate fires still parse.
+            if "&seq=" in raw:
+                raw = raw.rsplit("&seq=", 1)[0]
+            payload = json.loads(unquote(raw))
+        except Exception as ex:
+            process_status_text.value = f"wpd-auto import: JSON parse failed ({ex})."
+            page.update()
+            return
+        _ingest_wpd_payload(payload)
+
+    if FLET_WEBVIEW_AVAILABLE:
+        wpd_webview = _FletWebView(url=WPD_AUTO_URL, expand=True,
+                                    on_console_message=_on_wpd_console,
+                                    on_url_change=_on_wpd_url_change)
+        wpd_body = ft.Container(content=wpd_webview, height=520,
+                                 border=ft.Border.all(1, RULE),
+                                 border_radius=10)
+    else:
+        wpd_webview = None
+        wpd_body = ft.Container(
+            content=ft.Column([
+                ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, size=28, color=WARN),
+                ft.Text("flet-webview is not installed in this environment.",
+                        size=12, color=INK_3),
+                ft.Text(f"Open {WPD_AUTO_URL} in a browser instead.",
+                        size=11, color=INK_3),
+            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+               alignment=ft.MainAxisAlignment.CENTER, spacing=6),
+            height=180, bgcolor=SURFACE_2, border_radius=10,
+            border=ft.Border.all(1, RULE), alignment=ft.Alignment.CENTER)
+
+    def _on_wpd_reload(_):
+        if wpd_webview is not None:
+            try:
+                page.run_task(wpd_webview.reload)
+            except Exception as e:
+                process_status_text.value = f"WebView reload failed: {e}"
+                page.update()
+    wpd_reload_btn.on_click = _on_wpd_reload
+
+    def _on_wpd_send(_):
+        """Inject the currently selected figure into the embedded wpd-auto."""
+        print("[wpd send] clicked")
+        if wpd_webview is None:
+            process_status_text.value = "WebView unavailable (install flet-webview)."
+            print("[wpd send] no webview")
+            page.update()
+            return
+        if app.current_image is None:
+            process_status_text.value = "Pick a figure in Step 3 first (click a gallery thumbnail)."
+            print("[wpd send] app.current_image is None")
+            page.update()
+            return
+        try:
+            ok, buf = cv2.imencode(".png", app.current_image)
+            if not ok:
+                raise RuntimeError("cv2.imencode returned False")
+            png_bytes = buf.tobytes()
+            b64 = base64.b64encode(png_bytes).decode("ascii")
+        except Exception as e:
+            process_status_text.value = f"Image encode failed: {e}"
+            print(f"[wpd send] encode failed: {e}")
+            page.update()
+            return
+        kb = len(b64) / 1024.0
+        print(f"[wpd send] image={app.current_image.shape}, png={len(png_bytes)} B, b64={kb:.1f} KB")
+        # Mirror wpd-auto's paste handler so an already-loaded image is replaced
+        # instead of being silently kept. The order
+        #   await imageManager.confirmReplace()
+        #   busyNote.show()
+        #   ops.record("file.load_image", ...)
+        #   imageManager.initializeFileManager([file])
+        #   imageManager.loadFromFile(file)
+        # matches wpd's paste path verbatim.
+        # Use wpd's own public loadFromURL path (it fetches the URL, builds a
+        # File with the right type, then calls the internal loadFromFile). A
+        # data: URL avoids the server round-trip.
+        data_url = f"data:image/png;base64,{b64}"
+        # NOTE: we deliberately DO NOT touch window.location.hash here. wpd-auto's
+        # autosave / "My work on the server" (myWork.js, collect.js) treats a hash
+        # change like a navigation and reloads the previously-saved session from
+        # the server, which wipes the image we just injected. Status comes back
+        # over console only.
+        js = (
+            "(async () => {\n"
+            "  console.log('ALD_SEND:start');\n"
+            "  if (!(window.wpd && wpd.imageManager)) {\n"
+            "    console.log('ALD_SEND:no_wpd');\n"
+            "    return;\n"
+            "  }\n"
+            "  const _origConfirm = wpd.okCancelPopup && wpd.okCancelPopup.show;\n"
+            "  if (_origConfirm) {\n"
+            "    wpd.okCancelPopup.show = function(t, m, onOK, onCancel) { try { onOK && onOK(); } catch(e){} };\n"
+            "  }\n"
+            "  try {\n"
+            "    const ok = await wpd.imageManager.confirmReplace();\n"
+            "    console.log('ALD_SEND:confirmReplace=' + ok);\n"
+            "    if (!ok) { console.log('ALD_SEND:user_declined'); return; }\n"
+            "    try { wpd.appData && wpd.appData.setPageManager && wpd.appData.setPageManager(null); } catch(e) {}\n"
+            "    const url = '" + data_url + "';\n"
+            "    console.log('ALD_SEND:url_len=' + url.length);\n"
+            "    if (typeof wpd.imageManager.loadFromURL === 'function') {\n"
+            "      await wpd.imageManager.loadFromURL(url, 'ald_figure.png');\n"
+            "      console.log('ALD_SEND:done_via_url');\n"
+            "    } else {\n"
+            "      const resp = await fetch(url);\n"
+            "      const blob = await resp.blob();\n"
+            "      const file = new File([blob], 'ald_figure.png', { type: 'image/png' });\n"
+            "      wpd.imageManager.initializeFileManager([file]);\n"
+            "      await wpd.imageManager.loadFromFile(file);\n"
+            "      console.log('ALD_SEND:done_via_file');\n"
+            "    }\n"
+            "  } catch (e) {\n"
+            "    console.log('ALD_SEND:load_err=' + (e && e.message || e));\n"
+            "  } finally {\n"
+            "    if (_origConfirm) wpd.okCancelPopup.show = _origConfirm;\n"
+            "  }\n"
+            "})();"
+        )
+        js_size_kb = len(js) / 1024.0
+        print(f"[wpd send] js size={js_size_kb:.1f} KB")
+        try:
+            page.run_task(wpd_webview.run_javascript, js)
+            process_status_text.value = (
+                f"Sent figure to wpd-auto ({kb:.0f} KB base64; JS {js_size_kb:.0f} KB). "
+                "Scroll to the embedded view.")
+            print("[wpd send] run_javascript returned")
+        except Exception as e:
+            process_status_text.value = f"JS inject failed: {e}"
+            print(f"[wpd send] run_javascript failed: {e}")
+        page.update()
+
+    wpd_send_btn.on_click = _on_wpd_send
+
+    def _ingest_wpd_payload(payload):
+        """Populate app.data_series + app.axis_config from a wpd-auto JSON dump.
+
+        payload shape produced by the Import JS below:
+            { "series": [{"name": str, "points_data": [[x,y], ...],
+                           "points_px": [[px,py], ...]}, ...],
+              "axes": {"xName": str, "yName": str, "isLogX": bool, "isLogY": bool,
+                        "x1_px": .., "x1_val": .., ...},
+              "warnings": [str, ...] }
+        """
+        series_in = payload.get("series") or []
+        axes_in = payload.get("axes") or {}
+        if not series_in:
+            process_status_text.value = "wpd-auto has no datasets yet."
+            page.update()
+            return
+
+        # Store pixel-space points in data_series so the existing _stage_current_figure
+        # pipeline (which calls pixel_to_data) works unchanged.
+        new_series = []
+        new_names = []
+        for s in series_in:
+            name = (s.get("name") or "").strip()
+            pts_px = s.get("points_px") or []
+            if not pts_px and s.get("points_data"):
+                # Fallback: when wpd couldn't give pixel coords use data coords
+                # with an identity calibration so pixel_to_data acts as pass-through.
+                pts_px = s["points_data"]
+            points = [(float(p[0]), float(p[1])) for p in pts_px if len(p) >= 2]
+            if not points:
+                continue
+            new_series.append({"points": points})
+            new_names.append(name or f"Series {len(new_series)}")
+
+        if not new_series:
+            process_status_text.value = "wpd-auto returned zero usable points."
+            page.update()
+            return
+
+        if axes_in and all(k in axes_in for k in
+                            ("x1_px", "x1_val", "x2_px", "x2_val",
+                             "y1_py", "y1_val", "y2_py", "y2_val")):
+            app.axis_config = {
+                "x1_px": float(axes_in["x1_px"]),
+                "x1_py": float(axes_in.get("x1_py", 0)),
+                "x1_val": float(axes_in["x1_val"]),
+                "x2_px": float(axes_in["x2_px"]),
+                "x2_py": float(axes_in.get("x2_py", 0)),
+                "x2_val": float(axes_in["x2_val"]),
+                "y1_px": float(axes_in.get("y1_px", 0)),
+                "y1_py": float(axes_in["y1_py"]),
+                "y1_val": float(axes_in["y1_val"]),
+                "y2_px": float(axes_in.get("y2_px", 0)),
+                "y2_py": float(axes_in["y2_py"]),
+                "y2_val": float(axes_in["y2_val"]),
+                "xIsLogScale": bool(axes_in.get("isLogX")),
+                "yIsLogScale": bool(axes_in.get("isLogY")),
+            }
+        else:
+            # Identity calibration — data_series already holds data coords and
+            # pixel_to_data should pass them through.
+            app.axis_config = {
+                "x1_px": 0.0, "x1_py": 0.0, "x1_val": 0.0,
+                "x2_px": 1.0, "x2_py": 0.0, "x2_val": 1.0,
+                "y1_px": 0.0, "y1_py": 1.0, "y1_val": 0.0,
+                "y2_px": 0.0, "y2_py": 0.0, "y2_val": 1.0,
+                "xIsLogScale": False, "yIsLogScale": False,
+            }
+
+        # Axis labels: feed the editable fields and attach to the app for staging.
+        xn = (axes_in.get("xName") or "").strip() or "X"
+        yn = (axes_in.get("yName") or "").strip() or "Y"
+        app.x_axis_name = xn
+        app.y_axis_name = yn
+        x_axis_name_field.value = xn
+        y_axis_name_field.value = yn
+
+        # Line names via the per-line editor state (app.line_name reads from this).
+        app.line_name_overrides = getattr(app, "line_name_overrides", {})
+        for i, nm in enumerate(new_names):
+            app.line_name_overrides[i] = nm
+
+        app.data_series = new_series
+        app.raw_lines = [list(s["points"]) for s in new_series]
+
+        # Re-render the Step 5 extraction preview + data table.
+        if app.current_image is not None:
+            try:
+                app.result_image = app.draw_points_on_image(
+                    app.current_image, app.data_series, app.axis_config)
+                result_image.src = image_to_base64(
+                    cv2.cvtColor(app.result_image, cv2.COLOR_BGR2RGB))
+                result_image.visible = True
+            except Exception as ex:
+                print(f"[wpd import] draw failed: {ex}")
+
+        try:
+            populate_detected_lines()
+        except Exception:
+            pass
+        try:
+            update_data_table()
+        except Exception:
+            pass
+
+        n_pts = sum(len(s["points"]) for s in new_series)
+        # Auto-stage so the summary includes the fresh curves without
+        # the user needing to press Save first.
+        try:
+            _stage_current_figure(silent=True)
+            _refresh_paper_summary(silent=True)
+        except Exception as _ex:
+            print(f"[wpd import] auto-stage/summary refresh failed: {_ex}")
+        process_status_text.value = (
+            f"Imported {len(new_series)} curve(s), {n_pts} point(s) from wpd-auto. "
+            "Scroll to Step 6 to view the merged paper summary.")
+        page.update()
+
+    def _on_wpd_import(_):
+        if wpd_webview is None:
+            process_status_text.value = "WebView unavailable."
+            page.update()
+            return
+        # First emit a ping we always expect to see, so we can tell apart "JS
+        # never runs" from "wpd internals changed". Then probe where wpd lives
+        # (sometimes the module isn't on the global window), then do the real
+        # export.
+        # The bridge back to Python is location.hash. We also keep console.log
+        # as a fallback for environments where it works.
+        js = (
+            "(() => {\n"
+            "  const say = (tag, obj) => { try { console.log(tag + ':' + JSON.stringify(obj)); } catch(e) {} };\n"
+            "  const bridge = (payload) => {\n"
+            "    try {\n"
+            "      const s = 'ALD_IMPORT:' + encodeURIComponent(JSON.stringify(payload));\n"
+            "      say('ALD_IMPORT', payload);\n"
+            "      // Force a hash change — add a counter so repeat imports still fire on_url_change.\n"
+            "      window.__aldImportSeq = (window.__aldImportSeq || 0) + 1;\n"
+            "      window.location.hash = s + '&seq=' + window.__aldImportSeq;\n"
+            "    } catch (e) { console.log('ALD_BRIDGE_ERR:' + e.message); }\n"
+            "  };\n"
+            "  if (typeof wpd === 'undefined') { bridge({ error: 'wpd global not defined' }); return; }\n"
+            "  if (!wpd.appData || !wpd.appData.getPlotData) { bridge({ error: 'wpd.appData.getPlotData missing' }); return; }\n"
+            "  try {\n"
+            "    const plot = wpd.appData.getPlotData();\n"
+            "    const datasets = plot.getDatasets ? plot.getDatasets() : [];\n"
+            "    const axesColl = plot.getAxesColl ? plot.getAxesColl() : [];\n"
+            "    const axes = axesColl && axesColl.length ? axesColl[0] : null;\n"
+            "    const out = { series: [], axes: null, warnings: [] };\n"
+            "    datasets.forEach(ds => {\n"
+            "      const px = [], dx = [];\n"
+            "      const n = ds.getCount ? ds.getCount() : 0;\n"
+            "      for (let i = 0; i < n; i++) {\n"
+            "        const p = ds.getPixel(i);\n"
+            "        px.push([p.x, p.y]);\n"
+            "        if (axes && axes.pixelToData) {\n"
+            "          const d = axes.pixelToData(p.x, p.y);\n"
+            "          dx.push([d[0], d[1]]);\n"
+            "        }\n"
+            "      }\n"
+            "      out.series.push({ name: ds.name, points_px: px, points_data: dx });\n"
+            "    });\n"
+            "    if (axes && axes.calibration) {\n"
+            "      try {\n"
+            "        const c = axes.calibration;\n"
+            "        const p0 = c.getPoint(0), p1 = c.getPoint(1);\n"
+            "        const p2 = c.getPoint(2), p3 = c.getPoint(3);\n"
+            "        out.axes = {\n"
+            "          x1_px: p0.px, x1_py: p0.py, x1_val: p0.dx,\n"
+            "          x2_px: p1.px, x2_py: p1.py, x2_val: p1.dx,\n"
+            "          y1_px: p2.px, y1_py: p2.py, y1_val: p2.dy,\n"
+            "          y2_px: p3.px, y2_py: p3.py, y2_val: p3.dy,\n"
+            "          isLogX: !!(axes.isLog && axes.isLog()),\n"
+            "          isLogY: !!(axes.isLogY && axes.isLogY()),\n"
+            "          xName: (axes.getAxisLabel && axes.getAxisLabel(0)) || 'x',\n"
+            "          yName: (axes.getAxisLabel && axes.getAxisLabel(1)) || 'y'\n"
+            "        };\n"
+            "      } catch (e) { out.warnings.push('axes read: ' + e.message); }\n"
+            "    } else {\n"
+            "      out.warnings.push('no axes calibration found');\n"
+            "    }\n"
+            "    bridge(out);\n"
+            "  } catch (e) {\n"
+            "    bridge({ error: String(e && e.message || e) });\n"
+            "  }\n"
+            "})();"
+        )
+        try:
+            page.run_task(wpd_webview.run_javascript, js)
+            process_status_text.value = "Pulling data from wpd-auto… (check terminal for [wpd console] logs)"
+        except Exception as e:
+            process_status_text.value = f"JS inject failed: {e}"
+        page.update()
+
+    wpd_import_btn.on_click = _on_wpd_import
+
+    # Explicit "jump past the WebView" buttons: mouse-wheel scrolling over
+    # the embedded wpd-auto gets swallowed, so these let the user leave Step 4
+    # without wrestling with the trackpad. Also reachable via PgUp/PgDn.
+    step4_prev_btn = ft.OutlinedButton(
+        "↑ Step 3", tooltip="Jump back to Step 3 (Prepare figure)",
+        on_click=lambda e: _jump_absolute(2))
+    step4_next_btn = ft.FilledButton(
+        "↓ Step 5", tooltip="Jump to Step 5 (Register to Starrydata)",
+        on_click=lambda e: _jump_absolute(4))
+
+    step4_card = _card(key="step4", content=
         ft.Column([
-            _section_header(ft.Icons.CLOUD_UPLOAD, "Step 4 · Register to Starrydata"),
-            _img_card("Extracted points", ft.Icons.SHOW_CHART, result_stack,
-                      ft.Icons.AUTO_GRAPH,
-                      "Detected lines will appear here"),
+            _section_header(ft.Icons.AUTO_FIX_HIGH, "Step 4 · Extract data (wpd-auto)"),
+            ft.Text(
+                "wpd-auto handles axis detection and per-curve data-point "
+                "extraction / editing. Paste the Step 3 figure into the "
+                "embedded view (Cmd+V) until the Send button is wired up.",
+                size=11, color=INK_3),
+            ft.Row([wpd_send_btn, wpd_import_btn,
+                    wpd_reload_btn, wpd_open_browser_btn], **_row_opts),
+            wpd_body,
+            ft.Row([step4_prev_btn, ft.Container(expand=True), step4_next_btn],
+                    spacing=10),
+        ], spacing=8),
+        pad=12)
+
+    # Step 6: embedded paper record viewer — same HTML the "Open Paper Record"
+    # button used to open in a browser, loaded into an in-app WebView so the
+    # user can see the merged KMDS metadata + staged figure digitizations
+    # without leaving ALD.
+    summary_reload_btn = ft.OutlinedButton(
+        "Rebuild summary", icon=ft.Icons.REFRESH,
+        tooltip="Rebuild the paper summary from the current KMDS record + "
+                "staged figures and reload it in the viewer below.",
+        style=ft.ButtonStyle(shape=_btn_shape),
+    )
+    summary_browser_btn = ft.OutlinedButton(
+        "Open in browser", icon=ft.Icons.OPEN_IN_NEW,
+        tooltip="Open the same summary in your default browser.",
+        style=ft.ButtonStyle(shape=_btn_shape),
+    )
+
+    if FLET_WEBVIEW_AVAILABLE:
+        summary_webview = _FletWebView(
+            url="about:blank",  # placeholder until the record is built
+            expand=True,
+        )
+        summary_body = ft.Container(content=summary_webview, height=720,
+                                     border=ft.Border.all(1, RULE),
+                                     border_radius=10)
+    else:
+        summary_webview = None
+        summary_body = ft.Container(
+            content=ft.Text("flet-webview not installed; use 'Open in browser'.",
+                             size=11, color=INK_3),
+            height=120, bgcolor=SURFACE_2, border_radius=10,
+            border=ft.Border.all(1, RULE), alignment=ft.Alignment.CENTER)
+
+    def _refresh_paper_summary(_=None, silent=True):
+        """Build the merged record → HTML and load it into the summary WebView."""
+        if not (app.kmds_record or app.fig_digitizations):
+            if not silent:
+                process_status_text.value = "Run KMDS (Step 2) or import data (Step 4) first."
+                page.update()
+            return
+        try:
+            path = _build_paper_record_html()
+        except Exception as ex:
+            if not silent:
+                process_status_text.value = f"Summary build failed: {ex}"
+                page.update()
+            print(f"[summary] build failed: {ex}")
+            return
+        if summary_webview is not None:
+            try:
+                page.run_task(summary_webview.load_file, path)
+            except Exception as ex:
+                print(f"[summary] load_file failed, falling back to url: {ex}")
+                try:
+                    page.run_task(summary_webview.load_request,
+                                   "file://" + path)
+                except Exception as ex2:
+                    if not silent:
+                        process_status_text.value = f"Summary load failed: {ex2}"
+                        page.update()
+                    return
+        if not silent:
+            process_status_text.value = f"Summary rebuilt: {os.path.basename(path)}"
+        page.update()
+
+    summary_reload_btn.on_click = lambda e: _refresh_paper_summary(e, silent=False)
+
+    def _on_summary_in_browser(_):
+        try:
+            import webbrowser
+            path = _build_paper_record_html()
+            webbrowser.open("file://" + path)
+        except Exception as ex:
+            process_status_text.value = f"Open-in-browser failed: {ex}"
+            page.update()
+    summary_browser_btn.on_click = _on_summary_in_browser
+
+    step6_card = _card(key="step6", content=
+        ft.Column([
+            _section_header(ft.Icons.MENU_BOOK, "Step 6 · Paper summary"),
+            ft.Text(
+                "Combined KMDS metadata + staged figure digitizations "
+                "(what will be uploaded to Starrydata3). Rebuilds on "
+                "wpd-auto import and on KMDS completion.",
+                size=11, color=INK_3),
+            ft.Row([summary_reload_btn, summary_browser_btn], **_row_opts),
+            summary_body,
+        ], spacing=8),
+        pad=12)
+
+    # Step 5: register the extracted dataset to Starrydata (unchanged logic).
+    # The OpenCV "Extracted points" preview is hidden here — curves + axes
+    # already show in the Step 6 Paper summary; the data table below is enough
+    # confirmation at this stage.
+    step5_card = _card(key="step5", content=
+        ft.Column([
+            _section_header(ft.Icons.CLOUD_UPLOAD, "Step 5 · Register to Starrydata"),
             info_text,
             axis_info_text,
             data_table_section,
@@ -4581,7 +5190,37 @@ def main(page: ft.Page):
         step2_card,
         step3_card,
         step4_card,
+        step5_card,
+        step6_card,
     ], expand=True, scroll=ft.ScrollMode.AUTO, spacing=12)
+
+    # ---- Step navigation ----
+    # The embedded wpd-auto WebView (Step 4) swallows mouse-wheel events, so
+    # scrolling past it is awkward. Expose an explicit jump (buttons + keyboard
+    # shortcut) that scrolls `main_content` to the requested step by key.
+    _STEP_KEYS = ["step1", "step2", "step3", "step4", "step5", "step6"]
+
+    def _jump_to_step(target_key):
+        try:
+            main_content.scroll_to(key=target_key, duration=300)
+        except Exception as ex:
+            print(f"[nav] scroll_to({target_key}) failed: {ex}")
+
+    def _jump_relative(delta):
+        # Determine current step from scroll position is non-trivial under
+        # Flet, so we jump using a module-level cursor updated by the buttons
+        # and keyboard handler.
+        cur = getattr(app, "_nav_step_idx", 0)
+        nxt = max(0, min(len(_STEP_KEYS) - 1, cur + delta))
+        app._nav_step_idx = nxt
+        _jump_to_step(_STEP_KEYS[nxt])
+
+    def _jump_absolute(idx):
+        idx = max(0, min(len(_STEP_KEYS) - 1, idx))
+        app._nav_step_idx = idx
+        _jump_to_step(_STEP_KEYS[idx])
+
+    app._nav_step_idx = 0
 
     def _star(left, top, size, color, opacity):
         # Decorative header star; sits behind the title row.
