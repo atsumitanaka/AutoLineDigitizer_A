@@ -2454,23 +2454,42 @@ def paper_to_wpda_tab(config):
             help="各図を extract + calibrate → キャリブ+点付き wpd-auto work として "
                  "作成。下の iframe で確認・手動修正、最後に全件取り込み CSV。",
         )
-    with st.expander("詳細設定 (MarkerNet 閾値)"):
+    extract_method = st.radio(
+        "抽出エンジン",
+        options=["markernet", "linenet", "lineformer", "barnet"],
+        format_func=lambda m: {
+            "markernet":  "MarkerNet（散布 / 点マーカー）",
+            "linenet":    "LineNet（線グラフ・24時間）",
+            "lineformer": "LineFormer（線グラフ・09–17時）",
+            "barnet":     "BarNet（縦棒グラフ）",
+        }[m],
+        horizontal=True, index=0, key="paper_wpda_extract_method",
+        help="wpd-auto 0.3.0 で選べる 4 系統の auto digitize エンジン。"
+             "図の種類で選択。",
+    )
+    with st.expander("詳細設定 (エンジン別閾値)"):
         th_col, grp_col = st.columns(2)
         with th_col:
             mn_threshold = st.slider(
-                "Peak threshold (下げると重なり領域の点が増える)",
+                "Peak / Line threshold",
                 min_value=0.05, max_value=0.9, value=0.25, step=0.05,
                 key="paper_wpda_mn_threshold",
-                help="markernet のピーク検出閾値。低いほど検出感度↑、誤点↑。"
-                     "デフォ 0.4、重なり多い図は 0.2-0.25 推奨。",
+                help="MarkerNet/BarNet はピーク閾値、LineFormer/LineNet は線スコア閾値。"
+                     "低いほど検出感度↑、誤検出↑。",
             )
         with grp_col:
             mn_group = st.slider(
-                "Series grouping distance",
+                "Series grouping distance (markernet 専用)",
                 min_value=0.1, max_value=1.0, value=0.5, step=0.05,
                 key="paper_wpda_mn_group",
-                help="同じ系列と見なす許容距離。高いと合流、低いと分離。",
+                help="MarkerNet のみ使用。同じ系列と見なす許容距離。",
             )
+        sample_interval = st.slider(
+            "Line sample step px (linenet / lineformer 専用)",
+            min_value=1, max_value=50, value=10, step=1,
+            key="paper_wpda_sample_interval",
+            help="LineNet / LineFormer で曲線を何 px おきにサンプリングするか。",
+        )
 
     if run_btn and multi_sel:
         import requests as _rqa, uuid as _uuid, hashlib as _hash, json as _jwa
@@ -2661,10 +2680,23 @@ def paper_to_wpda_tab(config):
                 cal = rc.json() if rc.status_code == 200 else None
                 prog.progress((i - 0.4) / len(multi_sel),
                               text=f"図 {i}/{len(multi_sel)}: extract")
+                # Build per-method query string. The three Line/Bar engines
+                # ignore series_threshold; markernet ignores interval. Legend-
+                # naming is on by default server-side for the engines that
+                # support it.
+                if extract_method == "markernet":
+                    _qs = (f"method=markernet&threshold={mn_threshold}"
+                           f"&series_threshold={mn_group}&legend=1")
+                elif extract_method == "linenet":
+                    _qs = (f"method=linenet&threshold={mn_threshold}"
+                           f"&interval={sample_interval}&legend=1")
+                elif extract_method == "lineformer":
+                    _qs = (f"method=lineformer&threshold={mn_threshold}"
+                           f"&interval={sample_interval}")
+                else:  # barnet
+                    _qs = f"method=barnet&threshold={mn_threshold}"
                 re_ = _rqa.post(
-                    f"{api_base}/extract?method=markernet"
-                    f"&threshold={mn_threshold}"
-                    f"&series_threshold={mn_group}",
+                    f"{api_base}/extract?{_qs}",
                     headers={**h_user, "Content-Type":"image/png"},
                     data=blob, timeout=180,
                 )
