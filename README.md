@@ -174,22 +174,33 @@ with a `postMessage` bridge on both load (`load-project`) and save
 src/
   app.py                             Streamlit app (tabs, UI, pipeline glue)
   ald_db.py                          DuckDB local accumulator + ingest()
+  pdf_figures.py                     PDF figure extraction
+  chartdete_infer.py                 ChartDete + EasyOCR axis detection
+  marker_extractor.py                Scatter-marker extraction helpers
+  starrydata3_client.py              Starrydata3 upload client
+  kmds_vocab.py                      KMDS vocabulary lookup / extension
+  kmds_editor.py                     Flatten / edit / re-nest KMDS records
+  kmds_parallel.py                   Parallel KMDS extraction orchestrator
+  vlm_verifier.py                    VLM-based KMDS field verifier
   extraction_prompt.md               Prompt for Claude/Gemini KMDS extraction
   publication_extension_v15.2.5_nullable.json
                                      KMDS extension schema (fork-local)
+  ncmrd_schema_tanaka.json           Base KMDS schema (for vocab lookup)
+  kmds_v15.2.4_nullable.json         Base KMDS schema (for parallel extractor)
+  kmds_vocab_extensions.json         Local vocabulary extensions
   kmds_viewer.html                   Standalone KMDS JSON viewer
   mineru_runner/                     MinerU wrapper for panel-split layout
   mineru_layout/                     Shared bbox / layout helpers
-  pdf_figures.py                     PDF figure extraction
-  desktop_app.py                     Upstream Flet desktop app (unchanged entry point)
 local_kmds.json                      Small KMDS fixture for local testing
 CHANGELOG.md                         Per-session change log
 ```
 
-The upstream Flet desktop entry point (`src/desktop_app.py`) still
-exists; run it with `python src/desktop_app.py` if you want the
-single-figure digitizer. Everything else in this README describes the
-Streamlit curation pipeline.
+The Flet desktop app and related CLI scripts (`desktop_app.py`,
+`batch_extract.py`, `extract_paper.py`, `make_gallery.py`,
+`sweep_lineformer.py`, `evaluate*.py`, etc.) were removed from this
+fork since they are not part of the Streamlit pipeline. See upstream
+[`adityaaa-IIT-BHU/AutoLineDigitizer`](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer)
+if you need the single-figure desktop tool.
 
 ## See also
 

@@ -5775,8 +5775,8 @@ def vlm_kmds_tab():
                     st.error(f"KMDS extraction failed: {e}")
 
     with st.expander("Backend module status"):
-        for m in ("vlm_verifier", "vlm_extract", "vlm_screener",
-                  "kmds_parallel", "kmds_editor", "kmds_vocab", "legend_mapper"):
+        for m in ("vlm_verifier", "kmds_parallel", "kmds_editor",
+                  "kmds_vocab"):
             try:
                 __import__(m); st.write(f"✅ `{m}`")
             except Exception as e:

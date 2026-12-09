@@ -1,28 +1,50 @@
-# Desktop App (Flet)
-# Flet 1.x needed for macOS WebView support (flet-webview). 0.24 was mobile-only
-# for WebView and is what the pre-v0.9 .app shipped.
-flet>=1.1.2
-flet-webview>=1.1.2
-opencv-python>=4.8.0
-numpy>=1.24.0
+# Streamlit curation pipeline — fork-specific requirements.
+# The upstream Flet desktop app has been removed from this fork; see
+# README.md for what this app actually ships.
 
-# PyTorch (CPU or CUDA)
+# App shell
+streamlit>=1.40
+
+# Local accumulator DB + dataframes
+duckdb>=0.9
+pandas>=2.0
+
+# Numerical / plotting
+numpy>=1.24
+plotly>=5.0
+
+# Unit conversion (SD2-compatible SI base units)
+pint>=0.21
+
+# PDF handling + figure extraction
+PyMuPDF
+opencv-python>=4.8.0
+scikit-image>=0.21.0
+scipy>=1.9.0
+
+# MinerU / DocLayout-YOLO (optional panel-split backend; downloaded on demand)
+huggingface_hub
+transformers
+doclayout_yolo
+
+# PyTorch (CPU or CUDA) — required by LineFormer/ChartDete/EasyOCR infer paths
 # Install via: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 torch>=1.13.0
 torchvision>=0.14.0
 
-# MMDetection (for LineFormer and ChartDete)
+# MMDetection (LineFormer, ChartDete — optional but needed for local extract)
 # Install via: MMCV_WITH_OPS=1 pip install mmcv-full==1.7.2 --no-build-isolation
 mmcv-full==1.7.2
 
 # OCR for axis label detection
 easyocr>=1.7.0
 
-# Additional utilities
-scikit-image>=0.21.0
-scipy>=1.9.0
+# HTTP for wpd-auto API + Starrydata downloads
+requests
+httpx
+
+# Utilities used by extraction / evaluation code paths
 bresenham
 terminaltables
 matplotlib
 pycocotools
-requests
