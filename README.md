@@ -1,170 +1,51 @@
-# AutoLineDigitizer
+# AutoLineDigitizer_A — Streamlit curation pipeline
 
-A desktop application for automatic line chart data extraction using [LineFormer](https://github.com/TheJaeLal/LineFormer) with automatic axis detection via [ChartDete](https://github.com/pengyu965/ChartDete/) and [EasyOCR](https://github.com/JaidedAI/EasyOCR).
+A Streamlit app that turns one materials-science paper at a time into
+structured records in a local database — extracting curves with
+LineFormer/wpd-auto, parsing figures + metadata into KMDS, unifying
+units to SI via Pint, and overlaying the result on top of the public
+[Starrydata](https://github.com/starrydata) corpus for immediate
+"where does this paper sit in the literature?" comparison.
 
-## Demo
+Fork of [`adityaaa-IIT-BHU/AutoLineDigitizer`](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer).
+Upstream ships a single-figure desktop tool; this fork has been
+rewritten around a Streamlit wrapper for the full per-paper pipeline.
+If you want just the extractor, use upstream.
 
-### Video
+## What it does
 
-https://github.com/user-attachments/assets/7ecb641e-f939-40a5-ad7b-54b64937fdd4
+![Pipeline overview](demo/10.3390_nano14040384_4i_result.png)
 
-> **Note:** This demo video shows an earlier Streamlit-based version. The current version uses a Flet-based desktop app with a different UI, but the core functionality is the same.
+| Step | Where | What |
+|------|-------|------|
+| 1 | Paper → wpd-auto | Drop a PDF, pick figures (MinerU-first panel split) |
+| 2 | Paper → wpd-auto | Auto-register each figure as a wpd-auto project; series are **named from KMDS `sample_markers` via color+shape match** (not `diamond #700` fallback) |
+| 3 | wpd-auto iframe | Human reviews / fixes axes and points |
+| 3.5 | Paper → wpd-auto | Per-graph unit sources (axis_label vs caption vs body), ⚠ flag on disagreements |
+| 4 | Paper → wpd-auto | Bulk-pull data back from wpd-auto into one sorted, orphan-safe DataFrame |
+| 4.1 | Paper → wpd-auto | Per-series KMDS-sample assignment UI (color-match + manual override) |
+| 4.5 | Paper → wpd-auto | **SI unit conversion via Pint** — same base units SD2 stores (A, m, kg, s, K, mol) |
+| 5 | Paper → wpd-auto | Overlay this paper on the public Starrydata cache for the matching `(prop_x, prop_y)` pair |
+| — | Data Browser | Browse the local DuckDB, edit extracted points in StarryDigitizer, clean up orphan rows |
+| — | Claude+KMDS | Call Claude / Gemini on the PDF to produce the KMDS JSON that drives everything above |
 
-### Input / Output
+Everything lives in `~/.ald_data.duckdb` + `~/Desktop/<paper>_kmds/`;
+no cloud writes are made without an explicit button.
 
-| Input | Output |
-|-------|--------|
-| ![Input](demo/10.3390_nano14040384_4i.png) | ![Output](demo/10.3390_nano14040384_4i_result.png) |
+## Prerequisites
 
-### Export to Digitizer Tools
+| Thing | Why | Where |
+|-------|-----|-------|
+| `LineFormer` conda env (Python 3.8) | Streamlit app + pint + duckdb + opencv + requests | `conda create -n LineFormer python=3.8 && pip install streamlit duckdb pint opencv-python pandas plotly requests` |
+| wpd-auto backend | Steps 2-4 digitize via the NIMS intranet wpd-auto service at `http://starryai.nims.go.jp/wpd-auto/` | NIMS intranet only |
+| Claude / Gemini API key | Claude+KMDS tab calls one of them to turn a PDF into a KMDS JSON | Settings panel in-app or `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` |
+| LineFormer + ChartDete model weights | Only needed if you also want local line/axis extraction (optional — wpd-auto handles the main path) | See [upstream release page](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer/releases/latest) for `iter_3000.pth` + `checkpoint.pth` |
 
-| [StarryDigitizer](https://starrydigitizer.vercel.app/) | [WebPlotDigitizer](https://apps.automeris.io/wpd4/) |
-|------------------|------------------|
-| ![StarryDigitizer](demo/10.3390_nano14040384_4i_sd.png) | ![WebPlotDigitizer](demo/10.3390_nano14040384_4i_wpd.png) |
+The data browser's point editor uses our StarryDigitizer fork
+([atsumitanaka/starry-digitizer](https://github.com/atsumitanaka/starry-digitizer)),
+already deployed at <https://starry-digitizer.vercel.app/>.
 
-## Features
-
-- **Line Extraction**: Automatic line detection using LineFormer
-- **Point Extraction** (*Detect points (scatter)*): scatter charts get their own
-  detector — markers found directly (filled via distance-transform cores, open
-  via enclosed background holes), per-colour-layer with template amplification;
-  series split by colour AND marker shape; axis ticks and legend swatches
-  excluded; robust to error bars, JPEG artifacts, and tiny low-resolution markers
-- **Axis Detection**: Automatic axis label reading via ChartDete + OCR
-- **PDF mode**: open a whole paper PDF — every chart figure is found and shown in a
-  gallery; digitize figure by figure with per-figure review (Axes OK / Extraction OK)
-- **Claude-assisted curation** (optional, needs an Anthropic API key):
-  - axis **properties** (name + unit) are read from each figure automatically and are
-    hand-editable, with a **✦ Ask Claude** button to re-read on demand
-  - curves are **named from the legend** automatically (color/style matching fallback works offline)
-  - a per-axis **KMDS verification panel** shows: what the model detected → your edited
-    value → the live KMDS vocabulary match (official term ✓ · local extension ✓ · not-in-KMDS ⚠)
-- **KMDS records**: a `<paper>_kmds/` folder next to the PDF is loaded automatically;
-  approved digitizations merge into the record (curator-verified axis names correct the
-  record's graph terms, with provenance). Vocabulary extensions live in
-  `src/kmds_vocab_extensions.json` and **grow automatically**: a verified axis
-  property KMDS doesn't know is created as an extension term — Claude-canonicalized
-  when available, the curator's wording otherwise, provenance (`added_by`) tracked —
-  and synced to Starrydata3 so app and server always agree.
-- **Uploads**: approved figures go to **Starrydata3** (your local KMDS database,
-  [repo](https://github.com/adityaaa-IIT-BHU/starrydata3)) and/or **Starrydata2**
-  (official internal API; token auth for unattended use — `tools/starrydata_upload.py`)
-- **Export Formats**:
-  - [StarryDigitizer](https://starrydigitizer.vercel.app/) ZIP
-  - [WebPlotDigitizer](https://apps.automeris.io/wpd4/) TAR
-
-## Download
-
-Get everything from the [latest release](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer/releases/latest)
-page — the app **and** the ML model weights are all there (from v0.7.0), so after
-downloading nothing else is fetched from the internet.
-
-| File | What it is |
-|------|------------|
-| `AutoLineDigitizer-macOS.zip` | The app — macOS (Apple Silicon) |
-| `AutoLineDigitizer-Windows.zip` | The app — Windows |
-| `iter_3000.pth` | LineFormer weights (curve extraction) |
-| `checkpoint.pth` | ChartDete weights (axis detection) |
-
-Download the zip for your platform **plus the two `.pth` files** (they cannot
-ship inside the zip — GitHub caps release files at 2 GiB).
-
-> **Note:** Intel Mac is not currently supported. Apple Silicon (M1/M2/M3/M4) only.
-
-### Installation
-
-#### macOS
-
-1. Download and unzip `AutoLineDigitizer-macOS.zip`
-2. Move `AutoLineDigitizer.app` to Applications
-3. On first launch, macOS will warn it **"could not verify the app is free of malware"** (the app is not signed with an Apple Developer ID; it is open source and built by GitHub CI from this repository). Do ONE of:
-   - Double-click the app (it will be blocked, click **Done**, not "Move to Trash") → go to **System Settings → Privacy & Security** → scroll down to *"AutoLineDigitizer was blocked…"* → click **"Open Anyway"**
-   - Or in Terminal, clear the download quarantine flag: `xattr -dr com.apple.quarantine /Applications/AutoLineDigitizer.app`
-
-   (On macOS 15 Sequoia the old right-click → Open trick no longer bypasses the check — use one of the two options above.)
-4. Click **Import Models** (under the Line Model dropdown) and select the two
-   downloaded `.pth` files — fully offline from here.
-   (If you skipped the `.pth` downloads, the app offers to fetch them
-   automatically on first launch instead — that path needs internet.)
-
-#### Windows
-
-1. Download and unzip `AutoLineDigitizer-Windows.zip`
-2. Run `AutoLineDigitizer\AutoLineDigitizer.exe`
-3. Click **Import Models** and select the two downloaded `.pth` files
-
-### Manual Model Download (Proxy / Firewall environments)
-
-If auto-download fails (e.g., due to a corporate proxy), you can download the models manually via your browser and import them into the app.
-
-#### Base Models (required)
-
-1. Download `iter_3000.pth` and `checkpoint.pth` from [GitHub Releases](https://github.com/t29mato/AutoLineDigitizer/releases/tag/models)
-2. In the app, click **Import Models** button that appears under the Line Model dropdown
-3. Select the downloaded `.pth` files
-
-#### Battery Fine-tuned Models (optional)
-
-1. Download the model file from [HuggingFace](https://huggingface.co/t29mato/lineformer-battery-finetuned/tree/main)
-   - `lineformer_battery_iter_5000.pth` — Battery (iter_5000)
-   - `lineformer_battery_best_iter_1300.pth` — Battery (best)
-2. Select the Battery model from the **Line Model** dropdown
-3. Click the **Import Model** button that appears
-4. Select the downloaded `.pth` file
-
----
-
-## Run from source — the full pipeline
-
-The packaged app above covers single-image digitization. The full research
-pipeline (PDF gallery, KMDS integration, Claude curation, Starrydata uploads,
-and serving as [Starrydata3](https://github.com/adityaaa-IIT-BHU/starrydata3)'s
-digitization engine) runs from source. Everything — including the ML weights —
-lives and runs on your own machine.
-
-```bash
-git clone https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer.git
-cd AutoLineDigitizer
-
-# 1. environment (Python 3.11; torch first, then mmcv-full which builds against it)
-conda create -n alddev python=3.11 -y && conda activate alddev
-pip install torch==2.12.0
-pip install mmcv-full==1.7.2
-pip install -r requirements-dev.txt
-
-# 2. model weights (stored locally, one-time)
-#    - grab iter_3000.pth + checkpoint.pth from the release page and Import
-#      Models in the app — or launch once and let it fetch them automatically
-
-# 3. run the desktop app
-cd src && python desktop_app.py
-# optional: auto-open a PDF on launch
-ALD_OPEN_PDF=/path/to/paper.pdf python desktop_app.py
-```
-
-Optional pieces:
-
-- **Claude curation** — put your Anthropic API key in the app's Settings (or
-  `ANTHROPIC_API_KEY`); axis reading and legend naming then run automatically
-  per figure.
-- **Starrydata3** (local KMDS database + web UI) — install
-  [starrydata3](https://github.com/adityaaa-IIT-BHU/starrydata3) (plain venv, no
-  ML deps), then use the app's *Upload approved → Starrydata3* button.
-- **Starrydata2 uploads** — save your api-token to `~/.sd2_token` (chmod 600);
-  then use the app's *Upload approved → Starrydata2* button, or batch-upload:
-  `python tools/starrydata_upload.py export.json --commit` (NIMS network only;
-  the client routes through the NIMS proxy automatically).
-
-## Streamlit curation pipeline (fork-specific)
-
-This fork ships an additional Streamlit app (`src/app.py`) used for
-reading papers end-to-end into a local materials database and comparing
-them against the public Starrydata corpus. The desktop (Flet) app above
-remains the single-figure digitizer; the Streamlit app is the wrapper
-that ties KMDS extraction → wpd-auto → SI conversion → DB ingest →
-cross-paper visualization together.
-
-Run it in the `LineFormer` conda env:
+## Running
 
 ```bash
 conda activate LineFormer
@@ -172,78 +53,153 @@ cd ~/Documents/AutoLineDigitizer_A
 streamlit run src/app.py --server.port 8502
 ```
 
-What the Streamlit app adds on top of the desktop digitizer:
+Open <http://localhost:8502/> in the browser. Streamlit's auto-reload
+means edits to `src/app.py` take effect on the next click — no restart.
 
-1. **Paper → wpd-auto tab** — full per-paper pipeline
-   - Step 1–2: upload PDF, auto-detect figures (MinerU-first), auto-register
-     each figure as a wpd-auto project on the NIMS intranet.
-   - Step 2 names series automatically via KMDS `graph.sample_markers`
-     (color+shape match → real sample name instead of `diamond #700`).
-   - Step 3.5: per-graph unit inspection (`axis.unit_sources`
-     axis_label / caption / body side-by-side) with a ⚠ flag when the
-     three sources disagree.
-   - Step 4: bulk-pull wpd-auto results into one DataFrame (x-sorted,
-     orphan-safe, color-cached).
-   - Step 4.1: per-series KMDS sample assignment UI (auto-match by
-     wpd-auto color vs KMDS marker color, with a manual override dropdown
-     per fig).
-   - Step 4.5: **SI unit conversion via Pint**, matching Starrydata2's
-     `physics_pint.py` conventions (`to_base_units()` with custom
-     `emu = 1e-3 A·m²` and manual CGS-EM table for Oe/G/kG; TeX
-     notation normalizer handles `mu V K^{-1}` → `uV * K**-1`).
-   - Step 5: **Starrydata overlay** — drops the user's SI-converted data
-     onto the public Starrydata cache for the matching property pair,
-     grouped per `(fig, sample_name)` so each sub-panel stays its own line.
+## The data model
 
-2. **Data Browser tab** — browse the local DuckDB at `~/.ald_data.duckdb`
-   - Paper / sample / measurement tables with per-fig plots and a
-     cross-paper `(prop_x, prop_y)` property-pair overlay.
-   - Unit inspection table (same `unit_sources` view).
-   - Legend marker inspection table (`graph.sample_markers`).
-   - **Point editing round-trip**: download a fig's stored points as a
-     StarryDigitizer ZIP, edit at <https://starry-digitizer.vercel.app/>
-     (fork with postMessage save), re-upload the saved ZIP — edits land
-     back in `curve_points` and flag the rows `edited_by_user=TRUE`.
-   - **Ingest protection**: re-ingesting the same paper preserves
-     manually-edited rows by default; opt-in checkboxes let the user
-     wipe prior rows, force-overwrite locked rows, or flag the fresh
-     ingest as already-fixed.
-   - Orphan cleanup button: deletes legacy `orphan-*` rows that have a
-     non-orphan twin at the same `(fig, series_label)`.
+`src/ald_db.py` creates / migrates a DuckDB at `~/.ald_data.duckdb`
+with four tables:
 
-3. **KMDS extraction tab** — Claude / Gemini PDF → KMDS JSON with the
-   fork's extended schema:
-   - `axis.unit_sources` (3-source unit record)
-   - `graph.sample_markers` (per-series color/shape/line_style for
-     round-tripping the legend)
-   See `src/extraction_prompt.md` and
-   `src/publication_extension_v15.2.5_nullable.json`.
+```
+papers        (doi, title, journal, year, authors_json, abstract,
+               source_json, ingested_at)
+samples       (paper_doi, sample_local_id, name, mixing_type,
+               components_json, process_json, description)
+measurements  (paper_doi, sample_local_id, fig, page, series_label,
+               prop_x, unit_x, prop_y, unit_y,
+               kmds_figure_id, kmds_graph_id, n_points,
+               figure_image BLOB, edited_by_user BOOLEAN,
+               ingested_at)
+curve_points  (paper_doi, sample_local_id, fig, series_label,
+               point_order, x, y)
+```
 
-See [CHANGELOG.md](CHANGELOG.md) for the full list of fork changes.
+- `papers.source_json` keeps the raw KMDS JSON for round-trip
+  inspection.
+- `measurements.figure_image` holds the extracted PNG of the fig so
+  the point editor can render the background offline.
+- `measurements.edited_by_user = TRUE` locks the row against
+  re-ingest unless the user explicitly opts in.
 
-### Related forks used by this pipeline
+The `ingest()` entry point accepts three protection knobs:
 
-- [`atsumitanaka/starry-digitizer`](https://github.com/atsumitanaka/starry-digitizer)
-  — fork of `t29mato/starry-digitizer` with a `postMessage` bridge on
-  both load (`load-project`) and save (`starrydigitizer-saved`) so a
-  host iframe (data browser) can send a project ZIP in and receive the
-  edited one back. Production deployment:
-  <https://starry-digitizer.vercel.app/>.
+| Flag | Default | Behavior |
+|------|---------|----------|
+| `replace_existing` | True (in UI) | Delete the paper's existing measurements first (locked rows preserved) |
+| `force_overwrite` | False | Also replace rows with `edited_by_user=TRUE` |
+| `mark_edited` | True (in UI) | Flag every row written as manually fixed |
 
-## Image Attribution
+## KMDS schema additions (this fork)
 
-Demo images are used under the following licenses:
+`src/publication_extension_v15.2.5_nullable.json` extends upstream
+Starrydata-KMDS with two additive, per-graph fields:
 
-- **demo/10.3390_nano14040384_4i.png**: Figure 4(i) from [Wang et al., Nanomaterials, 2024](https://doi.org/10.3390/nano14040384), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+### `axis.unit_sources`
 
----
+```json
+"unit_sources": {
+  "axis_label": "mu V K^{-1}",
+  "caption":    "mV K^{-1}",
+  "body":       null
+}
+```
+
+Captures the three places a unit may appear in a paper, **without
+cross-referencing them**. Leaves `axis.unit` null when the sources
+disagree, so a human reviewer can decide.
+
+### `graph.sample_markers`
+
+```json
+"sample_markers": [
+  {"sample local id": "s-001", "color": "#e41a1c", "shape": "circle", "line_style": "solid"},
+  {"sample local id": "s-002", "color": "#377eb8", "shape": "triangle_down", "line_style": "solid"},
+  {"sample local id": "s-003", "color": "#ff7f00", "shape": "square", "line_style": "solid"}
+]
+```
+
+Records how each series in a graph is drawn so the Streamlit app can
+auto-name the datasets that wpd-auto brings back (otherwise you get
+`diamond #700` / `circle #700` and have to rename every series by
+hand). Prompt (`src/extraction_prompt.md`) tells the LLM to fill this
+whenever the legend is visible.
+
+## SI unit conversion
+
+Step 4.5 runs every pulled value through Pint's `to_base_units()` so
+your paper's data lands in the same SI base-unit frame as Starrydata2's
+backend (A, m, kg, s, K, mol — see
+[SD2's physics_pint.py](https://github.com/starrydata/starrydata2/blob/main/python/physics_pint.py)
+for the reference implementation).
+
+Handled specifically:
+
+- **KMDS TeX notation** → Pint-parseable (`mu V K^{-1}` → `uV * K**-1`;
+  `W m^{-1} K^{-1}` → `W * m**-1 * K**-1`; `mu Omega cm` → `uohm * cm`).
+- **`emu`** as a custom unit: `1e-3 A·m²` (matches SD2).
+- **CGS electromagnetic units** (Oe / kOe / G / kG) intercepted before
+  Pint so `to_base_units` returns A/m or T, not CGS-Gaussian pseudo-SI
+  (`kg^0.5 / m^0.5 / s`). Mirrors SD2's manual table.
+- **Non-physical labels** (`arb. u.`, `a.u.`, `-`, empty) → dimensionless.
+- **`%`** → `0.01 dimensionless`.
+
+Formulas are extracted from `axis.unit` only; `axis['SI conversion']`
+is no longer evaluated (Pint derives the conversion itself).
+
+## Point editing round-trip
+
+From the Data Browser, picking a fig gives a `⬇ 編集用 ZIP` button.
+Open <https://starry-digitizer.vercel.app/>, load the ZIP via the
+folder icon, edit points, save — the saved ZIP auto-downloads, drop it
+back into the uploader and the fig's `curve_points` are replaced,
+flagging the rows `edited_by_user=TRUE` so the next ingest won't
+clobber them.
+
+Works even without the original figure image (a white 1000×800 is
+synthesized), though with `figure_image` stored the background
+matches.
+
+## Companion fork
+
+[`atsumitanaka/starry-digitizer`](https://github.com/atsumitanaka/starry-digitizer)
+is a fork of [`t29mato/starry-digitizer`](https://github.com/t29mato/starry-digitizer)
+with a `postMessage` bridge on both load (`load-project`) and save
+(`starrydigitizer-saved`). Vercel deploys from `main`; production URL
+<https://starry-digitizer.vercel.app/>.
+
+## File map
+
+```
+src/
+  app.py                             Streamlit app (tabs, UI, pipeline glue)
+  ald_db.py                          DuckDB local accumulator + ingest()
+  extraction_prompt.md               Prompt for Claude/Gemini KMDS extraction
+  publication_extension_v15.2.5_nullable.json
+                                     KMDS extension schema (fork-local)
+  kmds_viewer.html                   Standalone KMDS JSON viewer
+  mineru_runner/                     MinerU wrapper for panel-split layout
+  mineru_layout/                     Shared bbox / layout helpers
+  pdf_figures.py                     PDF figure extraction
+  desktop_app.py                     Upstream Flet desktop app (unchanged entry point)
+local_kmds.json                      Small KMDS fixture for local testing
+CHANGELOG.md                         Per-session change log
+```
+
+The upstream Flet desktop entry point (`src/desktop_app.py`) still
+exists; run it with `python src/desktop_app.py` if you want the
+single-figure digitizer. Everything else in this README describes the
+Streamlit curation pipeline.
+
+## See also
+
+- [CHANGELOG.md](CHANGELOG.md) — detailed per-session changes
+- [`adityaaa-IIT-BHU/AutoLineDigitizer`](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer) — upstream desktop app
+- [`starrydata/starrydata2`](https://github.com/starrydata/starrydata2) — Starrydata2 backend (reference for SI unit conventions)
+- [`starrydata/starrydata_datasets`](https://github.com/starrydata/starrydata_datasets) — public GitHub release that Section 5 pulls
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-### Third-Party Components
-
-- **LineFormer**: [ICDAR 2023 Paper](https://link.springer.com/chapter/10.1007/978-3-031-41734-4_24) by Jay Lal et al.
-- **ChartDete**: MIT License, Copyright (c) 2023 Pengyu Yan
-- **MMDetection**: Apache License 2.0, Copyright (c) 2018-2023 OpenMMLab
+MIT (unchanged from upstream — see [LICENSE](LICENSE)). Model weights
+and other third-party components retain their original licenses
+(LineFormer ICDAR 2023, ChartDete MIT, MMDetection Apache 2.0).
