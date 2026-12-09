@@ -61,8 +61,8 @@ except Exception:  # noqa: BLE001
 
 # Page config
 st.set_page_config(
-    page_title="AutoLineDigitizer",
-    page_icon="📈",
+    page_title="FigHarvest",
+    page_icon="🌾",
     layout="wide"
 )
 
@@ -5891,10 +5891,10 @@ def main():
     </style>
     """, unsafe_allow_html=True)
 
-    st.title("📈 AutoLineDigitizer")
-    st.caption("Chart line data extraction — output compatible with "
-               "[StarryDigitizer](https://starrydigitizer.vercel.app/) and "
-               "[WebPlotDigitizer](https://apps.automeris.io/wpd4/).")
+    st.title("🌾 FigHarvest")
+    st.caption("Harvest material-science paper figures into KMDS + a local "
+               "DuckDB, unify units to SI via Pint, and overlay on the "
+               "public [Starrydata](https://github.com/starrydata) corpus.")
 
     # Header-level notice for missing or outdated weights — checked before the
     # sidebar loads models so users see the ⚠️ before Streamlit tries to import

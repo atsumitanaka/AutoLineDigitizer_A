@@ -1,4 +1,4 @@
-# AutoLineDigitizer_A — Streamlit curation pipeline
+# 🌾 FigHarvest
 
 A Streamlit app that turns one materials-science paper at a time into
 structured records in a local database — extracting curves with
@@ -9,12 +9,21 @@ units to SI via Pint, and overlaying the result on top of the public
 
 Fork of [`adityaaa-IIT-BHU/AutoLineDigitizer`](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer).
 Upstream ships a single-figure desktop tool; this fork has been
-rewritten around a Streamlit wrapper for the full per-paper pipeline.
-If you want just the extractor, use upstream.
+rewritten around a Streamlit wrapper for the full per-paper pipeline
+and renamed **FigHarvest** to avoid confusion. If you want just the
+extractor, use upstream.
 
 ## What it does
 
-![Pipeline overview](demo/10.3390_nano14040384_4i_result.png)
+<!-- Screenshot of the running Streamlit app goes here. Drop a PNG at
+     docs/screenshots/overview.png and un-comment the line below. -->
+<!-- ![FigHarvest overview](docs/screenshots/overview.png) -->
+
+> Screenshots: drop fresh PNGs of the Streamlit UI (Paper → wpd-auto
+> tab, Data Browser tab, Section 5 Starrydata overlay) into
+> `docs/screenshots/` and link them here. The upstream demo image
+> that used to live in this spot was from the Flet desktop app and
+> no longer reflects the Streamlit pipeline.
 
 | Step | Where | What |
 |------|-------|------|
