@@ -819,6 +819,44 @@ def _render_sidebar():
     """Render sidebar settings shared across all tabs; return a config dict."""
     _render_ai_sidebar()
     st.sidebar.divider()
+
+    # wpd-auto deployment selector. The iframe src, healthz probe and
+    # /api/v1/* calls all route through _wpd_auto_base() so switching here
+    # takes effect in one place. "Harvest local" is for developing the
+    # starrydata/wpd-auto-figharvest fork against this Streamlit UI.
+    st.sidebar.header("🔗 wpd-auto バックエンド")
+    _WPD_AUTO_PRESETS = {
+        "NIMS production":
+            "http://starryai.nims.go.jp/wpd-auto/",
+        "Harvest local (localhost:8090)":
+            "http://localhost:8090/",
+        "Custom…": "custom",
+    }
+    _preset = st.sidebar.selectbox(
+        "デプロイ先",
+        options=list(_WPD_AUTO_PRESETS.keys()),
+        index=0,
+        key="_wpd_auto_preset",
+        help="iframe src と API 呼び出しの両方がここで選んだ URL に向きます。"
+             "Harvest local は `cd ~/Documents/wpd-auto-figharvest/frontend && "
+             "python3 -m http.server 8090 -d dist` が走っている前提。",
+    )
+    if _preset == "Custom…":
+        _custom = st.sidebar.text_input(
+            "Custom wpd-auto base URL",
+            value=st.session_state.get("_wpd_auto_custom_url",
+                                        "http://localhost:8090/"),
+            key="_wpd_auto_custom_url",
+            help="末尾のスラッシュを含めてください。",
+        )
+        st.session_state["_wpd_auto_base"] = _custom
+    else:
+        st.session_state["_wpd_auto_base"] = _WPD_AUTO_PRESETS[_preset]
+    st.sidebar.caption(
+        f"現在: `{st.session_state['_wpd_auto_base']}`"
+    )
+
+    st.sidebar.divider()
     st.sidebar.header("Settings")
     show_visualization = st.sidebar.checkbox("Show visualization", value=True)
 
@@ -1899,12 +1937,13 @@ def _render_single_image_pipeline(img, name, infer_module, chartdete_module, con
             key=f"wpd_tar_dl_edit_{img_bytes_key}",
             use_container_width=True,
         )
+        _wpd_src = _wpd_auto_base()
         components.html(
-            """
+            f"""
 <style>
-  #wpda-frame { width:100%; height:720px; border:1px solid #ddd; border-radius:4px; }
-  #wpda-fallback { font: 12px/1.3 sans-serif; color:#555; margin:4px 0;
-    padding: 4px 8px; background:#fff8dc; border-radius:4px; }
+  #wpda-frame {{ width:100%; height:720px; border:1px solid #ddd; border-radius:4px; }}
+  #wpda-fallback {{ font: 12px/1.3 sans-serif; color:#555; margin:4px 0;
+    padding: 4px 8px; background:#fff8dc; border-radius:4px; }}
 </style>
 <div id="wpda-fallback">
   Blank frame? Install the local Chrome extension at
@@ -1913,20 +1952,21 @@ def _render_single_image_pipeline(img, name, infer_module, chartdete_module, con
   then reload. Or use the new-tab link below.
 </div>
 <iframe id="wpda-frame"
-        src="http://starryai.nims.go.jp/wpd-auto/"
+        src="{_wpd_src}"
         allow="clipboard-read; clipboard-write"></iframe>
 """,
             height=780,
         )
         st.link_button(
             "🔗 Open wpd-auto in a new tab",
-            "http://starryai.nims.go.jp/wpd-auto/",
+            _wpd_src,
             help="Fallback if the embedded frame above is blocked.",
             use_container_width=True,
         )
         st.caption(
             "Workflow: Download TAR → File → Load Project in the frame above "
-            "(or in the new tab) → drag the TAR. NIMS intranet only."
+            "(or in the new tab) → drag the TAR. "
+            f"現在の wpd-auto バックエンド: `{_wpd_src}`"
         )
 
         st.divider()
@@ -2262,10 +2302,11 @@ def paper_to_wpda_tab(config):
     point picking. One tab replaces the Single-Image + PDF-Gallery pair for
     the wpd-auto-centric workflow.
     """
+    _wpd_base = _wpd_auto_base()
     st.markdown(
         "論文 PDF をドロップ → 自動で抽出された図を選ぶ → "
         "そのまま or マウスドラッグで切り出して → "
-        "[wpd-auto](http://starryai.nims.go.jp/wpd-auto/) に送ります。"
+        f"[wpd-auto]({_wpd_base}) に送ります。"
     )
 
     try:
@@ -2493,7 +2534,7 @@ def paper_to_wpda_tab(config):
 
     if run_btn and multi_sel:
         import requests as _rqa, uuid as _uuid, hashlib as _hash, json as _jwa
-        api_base = "http://starryai.nims.go.jp/wpd-auto/api/v1"
+        api_base = _wpd_auto_api_base()
         col_base = f"{api_base}/collect"
         h_user = {"X-WPD-User": batch_user or "atsumitanaka"}
         # Fetch the live wpd-auto version/build/commit from /healthz so the
@@ -2505,7 +2546,7 @@ def paper_to_wpda_tab(config):
         app_build = 82
         app_commit = "379acbd0c0c276bf44ffeb4ae3a240116ab6be67"
         try:
-            _hz = _rqa.get("http://starryai.nims.go.jp/wpd-auto/healthz",
+            _hz = _rqa.get(_wpd_auto_base() + "healthz",
                             timeout=5).json()
             _app = _hz.get("app") or {}
             app_version = _app.get("version", app_version)
@@ -2935,18 +2976,20 @@ def paper_to_wpda_tab(config):
     # ── Step 3: wpd-auto iframe for review/manual fix ──
     st.subheader("3. wpd-auto で確認・手動修正")
     import streamlit.components.v1 as components
+    _wpd_src3 = _wpd_auto_base()
     components.html(
-        """
+        f"""
 <style>
-  #wpda-frame { width:100%; height:820px; border:1px solid #ddd;
-    border-radius:4px; }
+  #wpda-frame {{ width:100%; height:820px; border:1px solid #ddd;
+    border-radius:4px; }}
 </style>
 <iframe id="wpda-frame"
-        src="http://starryai.nims.go.jp/wpd-auto/"
+        src="{_wpd_src3}"
         allow="clipboard-read; clipboard-write"></iframe>
 """,
         height=840,
     )
+    st.caption(f"iframe src: `{_wpd_src3}` (サイドバーで切替可)")
 
     st.divider()
     # ── Unit info from the current KMDS, shown BEFORE pulling data so the
@@ -2984,7 +3027,7 @@ def paper_to_wpda_tab(config):
             key="paper_wpda_pull_all",
         ):
             import requests as _rqp, json as _jp, pandas as _pdp
-            api_base = "http://starryai.nims.go.jp/wpd-auto/api/v1"
+            api_base = _wpd_auto_api_base()
             h_user = {"X-WPD-User": batch_user or "atsumitanaka"}
 
             # --- Build KMDS sample_name → sample_id lookup (if KMDS exists) ---
@@ -4216,6 +4259,23 @@ def _render_unit_sources_table(kmds: dict, title_suffix: str = "") -> None:
             df_m.to_html(escape=False, index=False),
             unsafe_allow_html=True,
         )
+
+
+def _wpd_auto_base() -> str:
+    """Current wpd-auto base URL as picked in the sidebar, always ending
+    with '/'. Falls back to the NIMS production instance when the sidebar
+    hasn't been rendered yet (e.g. first module import)."""
+    base = st.session_state.get("_wpd_auto_base",
+                                "http://starryai.nims.go.jp/wpd-auto/")
+    if not base.endswith("/"):
+        base = base + "/"
+    return base
+
+
+def _wpd_auto_api_base() -> str:
+    """{_wpd_auto_base()}api/v1 — the prefix every /extract, /calibrate,
+    /collect call lives under."""
+    return _wpd_auto_base() + "api/v1"
 
 
 def _cleanup_orphans_for_paper(conn, paper_doi: str) -> dict:
