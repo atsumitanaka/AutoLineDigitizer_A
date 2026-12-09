@@ -2477,7 +2477,30 @@ def paper_to_wpda_tab(config):
         api_base = "http://starryai.nims.go.jp/wpd-auto/api/v1"
         col_base = f"{api_base}/collect"
         h_user = {"X-WPD-User": batch_user or "atsumitanaka"}
-        app_commit = "91352dc00b3633ba0168f552fca607a8c4ff315a"
+        # Fetch the live wpd-auto version/build/commit from /healthz so the
+        # telemetry sent with each project record is attributed to the
+        # actually-deployed frontend (otherwise the backend sees stale
+        # app_build / app_commit from an older client). Falls back to the
+        # last-known production values if the fetch fails.
+        app_version = "0.3.0"
+        app_build = 82
+        app_commit = "379acbd0c0c276bf44ffeb4ae3a240116ab6be67"
+        try:
+            _hz = _rqa.get("http://starryai.nims.go.jp/wpd-auto/healthz",
+                            timeout=5).json()
+            _app = _hz.get("app") or {}
+            app_version = _app.get("version", app_version)
+            app_build = _app.get("build", app_build)
+            app_commit = _app.get("commit", app_commit)
+            st.caption(
+                f"wpd-auto 動作版: {app_version} · build {app_build} "
+                f"· {app_commit[:8]}"
+            )
+        except Exception as _e:
+            st.caption(
+                f"wpd-auto /healthz 取得失敗 → 既定値を使用 "
+                f"({app_version} · build {app_build}): {type(_e).__name__}"
+            )
         palette = [[200,0,0,255],[0,150,0,255],[0,100,200,255],[200,100,0,255],
                    [150,0,200,255],[0,150,150,255],[180,180,0,255],[100,50,150,255]]
         prog = st.progress(0.0, text=f"処理中 (0/{len(multi_sel)})")
@@ -2827,8 +2850,8 @@ def paper_to_wpda_tab(config):
                     continue
                 body = {
                     "client_id":cid, "session_id":sid,
-                    "app_commit":app_commit, "app_version":"0.3.0",
-                    "app_build":74, "t":0, "seq":i, "project_id":pid,
+                    "app_commit":app_commit, "app_version":app_version,
+                    "app_build":app_build, "t":0, "seq":i, "project_id":pid,
                     "wpd_json": _jwa.dumps({
                         "version":[4,2], "axesColl":axesColl,
                         "datasetColl":datasetColl, "measurementColl":[],
