@@ -111,7 +111,12 @@ required `metadata` and `materials` (plus optional `system`):
 - `metadata` — dataset-level info: `data name`, `data classification[]`, 
   `data generation date`, `data source`, `contributor`, `keywords[]`, 
   `embargo`, `rights`, and `publication`.
-  - `metadata.publication` — bibliography, plus:
+  - **Critical**: `metadata.publication.title` MUST be the full paper title
+    exactly as it appears on page 1 (e.g. "Enhanced thermoelectric performance
+    of ..."). Do NOT leave it null. `metadata["data name"]` is a short
+    identifier (e.g. "Garmroudi2026_Ru2TixHfSi") — NOT the paper title.
+  - `metadata.publication` — bibliography (title, journal, doi, volume,
+    article_number, year, authors[]), plus:
     - `scope` — the paper's framing: `paradigms[]` (enum), `purposes[]`, 
       `approaches[]`, `conclusions[]` (each `{text, samples}`), 
       `classifications[]`, `comments[]`.
@@ -130,6 +135,50 @@ Conventions used throughout:
   `description` (objective detail), and `digitization` (leave as empty 
   string `""` — not part of this public extraction).
 - Reference a sample by its `sample local id`.
+
+### Per-graph legend marker mapping (sample_markers)
+
+Whenever a graph has a visible legend that lets you tell series apart, 
+populate `graph.sample_markers[]` with one entry per drawn series. Each 
+entry links a `sample local id` (which must also appear in `graph.samples[]`) 
+to the way that series is drawn:
+
+- `color`: closest sRGB hex `#rrggbb` of the marker's fill or stroke. 
+  Prefer lower-case. If the color is ambiguous, pick the dominant hue 
+  (e.g., `#e41a1c` for red circles, `#377eb8` for blue triangles, 
+  `#4daf4a` for green squares, `#ff7f00` for orange diamonds, 
+  `#984ea3` for purple).
+- `shape`: enum of the marker glyph (`circle`, `square`, `triangle_up`, …). 
+  Use `open_circle` / `open_square` / `open_triangle_*` / `open_diamond` 
+  when the marker is unfilled. Use `other` if the glyph doesn't fit.
+- `line_style`: `solid` / `dashed` / `dotted` / `dash_dot` / `none`. Use 
+  `none` for scatter-only series.
+
+If a legend is only partially visible or missing, fill what you can and 
+leave the rest `null`. This mapping is used downstream to automatically 
+assign extracted curves (which carry only color info from the digitizer) 
+back to their samples, so accurate color hex and shape matter more than 
+completeness.
+
+### Per-graph axis units — capture all three sources separately
+
+Each `graph.axes[]` entry has a `unit_sources` object with three independent 
+fields: `axis_label`, `caption`, and `body`. Fill each ONE from its own 
+source without cross-referencing the others:
+
+- `axis_label`: the unit printed **on the axis tick/title of the figure 
+  image itself** (what the reader sees on the plot). TeX notation.
+- `caption`: the unit as written **in the figure caption** below the plot.
+- `body`: the unit as written **in the body text / Methods** when that 
+  passage refers to this specific axis.
+
+When a source is silent for an axis, set that entry to `null`.
+
+**Do NOT normalize, convert, or reconcile these three entries against each 
+other.** If the axis label reads "mu V K^{-1}" while the caption says 
+"mV K^{-1}", record both verbatim — a human reviewer will decide which is 
+correct. The top-level `unit` field may be left `null` when the three 
+sources disagree; populate it only when all present sources agree.
 
 Strict extraction principles: record only what the paper states (never 
 infer "typical" values); missing → `null` (keep the field); a value that 

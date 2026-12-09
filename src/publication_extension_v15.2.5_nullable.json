@@ -1,0 +1,1704 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "starrydata-kmds/publication_extension_v15.2.5_nullable.json",
+ "title": "Starrydata-KMDS publication extension (v15.2.5, nullable)",
+ "$comment": "Original Starrydata-KMDS extension, extracted from kmds_v15.2.5_nullable.json. Not part of upstream KMDS/KMRD. Mounts at metadata.publication (upstream $defs.publication_extension.*). Self-contained: no refs to upstream $defs.",
+ "description": "information about the source publication from which the data was obtained, including bibliographic identity (DOI, year, journal), research scope, samples studied, extracted figures/tables/passages. Bibliographic information beyond DOI is populated typically only in the enriched JSON variant (sourced from Scopus CSV or Crossref) since such information is not verbatim from the paper text ^-^",
+ "type": [
+  "object",
+  "null"
+ ],
+ "properties": {
+  "DOI": {
+   "description": "Digital Object Identifier of the publication; with this single identifier, all bibliographic fields can be auto-completed via Crossref (www.crossref.org), in line with the existing behavior of metadata.data source ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "pattern": "^10\\.\\d{4,9}/\\S+$",
+   "examples": "10.1016/j.actamat.2016.08.081"
+  },
+  "Starrydata paper id": {
+   "description": "Starrydata paper id (SID, integer); optional, populated when the paper is registered in Starrydata ^-^",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "title": {
+   "description": "title of the publication. **Critical: MUST be extracted verbatim from the title block on page 1 of the paper PDF.** Do NOT leave null. Copy the full title string exactly as printed, including subscripts and special characters.",
+   "type": [
+    "string",
+    "null"
+   ],
+   "examples": "Effect of Ball-Milling Conditions on Thermoelectric Properties of Polycrystalline CuGaTe2"
+  },
+  "authors": {
+   "description": "list of authors of the publication. Typically populated only in the enriched JSON variant ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "$ref": "#/$defs/author"
+   }
+  },
+  "journal": {
+   "description": "journal of the publication. Typically populated only in the enriched JSON variant ^-^",
+   "$ref": "#/$defs/journal"
+  },
+  "year": {
+   "description": "year of publication, integer. The most commonly used 'publication year' for citations. For more detailed date information including month, day, and event types (received, accepted, published online, published, corrected), see the 'dates' field ^-^",
+   "type": [
+    "integer",
+    "null"
+   ],
+   "examples": 2014
+  },
+  "dates": {
+   "description": "detailed dates of various publication events. Each value is an ISO 8601 date string (YYYY-MM-DD), or partial form (YYYY, YYYY-MM), or null if unknown. Common events: received, accepted, published online, published, corrected. Additional event types can be added as needed (e.g. submitted, revised) ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "received": {
+     "description": "date the manuscript was received by editor ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "2014-03-15"
+    },
+    "accepted": {
+     "description": "date the manuscript was accepted for publication ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "2014-05-20"
+    },
+    "published online": {
+     "description": "date of online publication ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "2014-07-01"
+    },
+    "published": {
+     "description": "date of formal print/issue publication (when the article was assigned to a specific volume/issue) ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "2014-08-25"
+    },
+    "corrected": {
+     "description": "date of correction or erratum, if any ^-^",
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "additionalProperties": true
+  },
+  "volume": {
+   "description": "volume number as a string ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "examples": "55"
+  },
+  "issue": {
+   "description": "issue number as a string ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "examples": "8"
+  },
+  "first page": {
+   "description": "first page of the article ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "examples": "1215"
+  },
+  "last page": {
+   "description": "last page of the article ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "examples": "1218"
+  },
+  "article number": {
+   "description": "article number for journals using article-number-based pagination (e.g. Nature Communications, Scientific Reports). When article number is not used but a page range is desired in this field, use single-hyphen page range (e.g. '1215-1218'). Null when neither applies ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "examples": "12345; 1215-1218"
+  },
+  "abstract": {
+   "description": "abstract of the publication. Typically populated only in the enriched JSON variant since the abstract is sourced from external bibliographic data (Scopus CSV) and may not be verbatim from the paper text ^-^",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "author keywords": {
+   "description": "list of keywords assigned by the authors. Typically populated only in the enriched JSON variant ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "examples": "[\"thermoelectric\", \"ball milling\", \"CuGaTe2\"]"
+  },
+  "references": {
+   "description": "list of DOIs of the works referenced by this publication. Useful for citation network analysis. Typically populated only in the enriched JSON variant ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "type": [
+     "string",
+     "null"
+    ],
+    "pattern": "^10\\.\\d{4,9}/\\S+$"
+   }
+  },
+  "citation": {
+   "description": "structured citation block providing constituent parts and ready-to-use formatted citation strings. Typically populated only in the enriched JSON variant ^-^",
+   "$ref": "#/$defs/citation"
+  },
+  "type": {
+   "description": "publication form ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "enum": [
+    "original research",
+    "review",
+    "commentary",
+    "preprint",
+    "supplementary materials",
+    "other"
+   ]
+  },
+  "open access status": {
+   "description": "whether the publication is openly accessible; can be auto-determined via Unpaywall (api.unpaywall.org) using the DOI. Important for downstream automated extraction since paywalled PDFs cannot be redistributed ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "enum": [
+    "open access",
+    "preprint",
+    "accepted manuscript",
+    "subscription only",
+    "unknown"
+   ]
+  },
+  "OA URL": {
+   "description": "URL of the open-access version of the publication (preprint, accepted manuscript, or publisher OA version) if one is available; can be auto-populated via Unpaywall (api.unpaywall.org) using the DOI ^-^",
+   "type": [
+    "string",
+    "null"
+   ],
+   "format": "uri",
+   "examples": "https://arxiv.org/pdf/2401.01234.pdf; https://www.nature.com/articles/s41586-024-01234-5"
+  },
+  "scope": {
+   "description": "research scope of the publication ^-^",
+   "$ref": "#/$defs/scope"
+  },
+  "samples": {
+   "description": "samples studied in the publication; serves as the namespace of sample local ids referenced by figures, graphs, tables, and passages via 'samples' arrays ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "$ref": "#/$defs/sample"
+   }
+  },
+  "figures": {
+   "description": "figures extracted from the publication ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "$ref": "#/$defs/figure"
+   }
+  },
+  "tables": {
+   "description": "tables extracted from the publication ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "$ref": "#/$defs/table"
+   }
+  },
+  "text passages": {
+   "description": "passages of body text from the publication that serve as data sources, peer to figures[] and tables[] ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "$ref": "#/$defs/passage"
+   }
+  },
+  "comments": {
+   "description": "free-form notes about the publication; useful for capturing context such as related works, errata, retraction status, or any narrative information that does not fit into the structured fields ^-^",
+   "type": [
+    "array",
+    "null"
+   ],
+   "items": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "examples": "see also follow-up paper at DOI 10.xxxx/yyyy; corrigendum issued 2024-06"
+  }
+ },
+ "additionalProperties": false,
+ "$defs": {
+  "scope": {
+   "description": "characterization of the publication's research scope; contains both content flags (experimental / theoretical) and an extensible list of classification codes from any classification scheme ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "paradigms": {
+     "description": "research paradigms employed in this publication, based on Jim Gray's Four Paradigms of Science (Hey, Tansley, Tolle 2009). Multiple paradigms can be selected for publications spanning more than one approach (e.g. experiment + simulation, theory + data-driven) ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "enum": [
+       "experiment",
+       "theory",
+       "simulation",
+       "data-driven"
+      ]
+     },
+     "uniqueItems": true,
+     "examples": "[\"experiment\"]; [\"simulation\"]; [\"experiment\", \"simulation\"]; [\"theory\", \"simulation\"]"
+    },
+    "purposes": {
+     "description": "list of objectives or goals of the publication. Multiple purposes can coexist (e.g., proposing a new material AND investigating its underlying mechanism). Each entry is a free-text statement ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "examples": "[\"Improve thermoelectric ZT of CuGaTe2 by ball-milling treatment\", \"Investigate the effect of milling time on grain size and carrier mobility\"]"
+    },
+    "approaches": {
+     "description": "list of methods or techniques used to achieve the purposes. Multiple approaches typically coexist in a single paper (synthesis + measurement + analysis). Each entry is a free-text statement ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "examples": "[\"Spark plasma sintering of ball-milled powder mixtures\", \"Hall measurement (van der Pauw geometry) for carrier characterization\", \"DFT calculations using VASP for band structure analysis\"]"
+    },
+    "conclusions": {
+     "description": "logically rigorous conclusions of the publication, each presented with the preconditions under which it holds. Each conclusion is the LLM's strict reformulation of the authors' claims, stripped of rhetoric and emphasizing the conditions (synthesis parameters, measurement temperature, sample composition, etc.) required for the result to be valid. This enables reliable comparison across papers and machine-learning use. Multiple independent conclusions are allowed; each is a separate array element ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "properties": {
+       "text": {
+        "description": "the conclusion statement, written in natural language with explicit preconditions. Avoid authors' rhetorical language ('excellent', 'outstanding'); state the factual claim with all qualifying conditions ^-^",
+        "type": "string",
+        "examples": "ZT=1.4 was achieved by Bi2Te3 + 2wt% graphene composite at 500 K, sintered by SPS at 723 K, 50 MPa, 5 min, ball-milled 12 h at 250 rpm under Ar atmosphere"
+       },
+       "samples": {
+        "description": "list of sample local ids that this conclusion concerns ^-^",
+        "type": [
+         "array",
+         "null"
+        ],
+        "items": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       }
+      },
+      "required": [
+       "text"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "classifications": {
+     "description": "research field classification codes from one or more classification schemes; each entry pairs a scheme name with a code so that arbitrary current or future schemes can be recorded ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/classification"
+     }
+    },
+    "comments": {
+     "description": "free-form notes about the scope characterization, such as the rationale for choosing particular classification schemes or any nuances in the classification ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "examples": "primarily a thermoelectric paper but with significant magnetic property discussion; chose Korea MSIT plus arXiv to capture both engineering and physics framings"
+    }
+   },
+   "additionalProperties": false
+  },
+  "classification": {
+   "description": "a single classification code under one classification scheme; the scheme field is intentionally an open string so that any classification system (e.g. Korea MSIT, arXiv, Scopus ASJC, MeSH, MSC, ACM CCS, Web of Science, or any future scheme) can be recorded without modifying the schema ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "name": {
+     "description": "human-readable name of the classification category, useful so that the meaning of the code is immediately apparent without resolving the reference ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Nano materials; Condensed matter - materials science"
+    },
+    "scheme": {
+     "description": "name of the classification scheme; free-form string to allow any current or future classification system ^-^",
+     "type": "string",
+     "examples": "Korea MSIT; arXiv; Scopus ASJC; MeSH; ACM CCS"
+    },
+    "code": {
+     "description": "classification code as defined by the scheme ^-^",
+     "type": "string",
+     "examples": "EB0103; cond-mat.mtrl-sci; 2506; D008420"
+    }
+   },
+   "required": [
+    "scheme",
+    "code"
+   ],
+   "additionalProperties": false
+  },
+  "sample": {
+   "description": "a sample or specimen studied in the publication; this is a paper-specific entity that becomes apparent only after reading the paper, conceptually closer to a system (processed material with specific properties) than to a single material. Samples are represented as a list of components combined according to a 'mixing type' (pure substance, solid solution, composite, etc.), naturally accommodating diverse cases from pure substances to multi-phase systems. Each component links to known compounds in external databases such as Materials Project or ICSD ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "sample local id": {
+     "description": "local identifier for this sample within the JSON document, used as the reference target from figures, graphs, tables, and passages via 'samples shown'. Format: 's-NNN' where NNN is a zero-padded 3-digit serial number (s-001, s-002, ...). This identifier is internal to the extracted JSON and does not depend on Starrydata or any other external system ^-^",
+     "type": "string",
+     "pattern": "^s-[0-9]{3}$",
+     "examples": "s-001; s-002; s-003"
+    },
+    "Starrydata sample id": {
+     "description": "Starrydata sample id (integer); optional, populated only after the sample is registered or matched in Starrydata. When present, it supplements the sample local id for cross-system identification ^-^",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "name": {
+     "description": "name of the sample as it appears in the publication. **Prefer the concise label used in figure legends or captions** (e.g. 'x=0', 'x=0.05', 'x=0.1', 'Sample A', 'as-cast', 'annealed @ 800K'), NOT the full chemical formula. When a figure shows series like 'x=0' through 'x=0.2', each should become a separate sample with name='x=0' etc. Fall back to a short descriptive label from the Methods section only when no legend label exists ^-^",
+     "type": "string",
+     "examples": "x=0; x=0.05; x=0.1; Sample A; as-cast; annealed; Bi2Te3 (fine grain)"
+    },
+    "description": {
+     "description": "free-form description of this sample, providing context that does not fit into the structured fields. Useful for capturing nuances such as synthesis route variations, post-processing treatments, special storage conditions, or any narrative information from the publication that gives the sample its identity ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "spark plasma sintered at 723 K under 50 MPa for 5 minutes; annealed at 573 K for 24 h after sintering; hot-pressed pellet with [001] preferred orientation"
+    },
+    "mixing type": {
+     "description": "describes how the components are combined in this sample. Common values include 'pure substance' (single component), 'solid solution' (chemically unified single phase, e.g. Bi2Te2.7Se0.3 expressed as Bi2Te3 + Bi2Se3 with mole fractions), 'composite' (mechanically combined separate phases, e.g. Bi2Te3 matrix with graphene filler), 'stoichiometric compound', 'core-shell', 'matrix-precipitate', or other field-specific descriptions. Free-form string to accommodate the wide variety of mixing modes encountered in materials research ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "pure substance; solid solution; composite; stoichiometric compound; core-shell; matrix-precipitate"
+    },
+    "components": {
+     "description": "components that make up this sample; for pure substances, a single-element list; for composites, multiple components with their roles, fractions, and references to known compounds in external databases ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/component"
+     },
+     "minItems": 1
+    },
+    "process": {
+     "description": "sequence of synthesis/processing steps used to prepare this sample, listed in experimental order. **Extract from the Methods / Experimental section** of the paper (ball milling, arc melting, spark plasma sintering, annealing, etc.). Each step is an object with method + conditions ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/process"
+     }
+    }
+   },
+   "required": [
+    "sample local id",
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "component": {
+   "description": "a single component of a sample studied in the publication; samples are represented as a list of components, where a pure substance is the special case of a single-component sample and composites or solid solutions have multiple components. Each component has a required name (chemical formula or common name) and optional references[] to external databases (Materials Project, ICSD, COD, etc.) that may list the same compound. Components without external database entries (in-house compounds, intermediates, or unidentified phases) can be recorded with name only. Includes a free-form role label, structured fraction (value + unit) for machine processing, and a free-form fraction description for nuance ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "name": {
+     "description": "name of the referenced compound (e.g. chemical formula or common name) as recorded in the external database; convenient for human readability so that the meaning of the id is immediately apparent without resolving the reference ^-^",
+     "type": "string",
+     "examples": "Bi2Te3; graphene; Pt; LiCoO2"
+    },
+    "references": {
+     "description": "list of references that identify this component in external databases; a component can be referenced by multiple databases (e.g. the same compound has different IDs in Materials Project, ICSD, and COD). Optional: components without external database entries (in-house compounds, intermediates, unidentified phases) may have an empty list or omit this field ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/reference"
+     }
+    },
+    "description": {
+     "description": "free-form description of this component, including details such as purity, supplier, lot number, particle size before mixing, pre-processing, or any other component-specific information that does not fit into the structured fields ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "99.999% purity from Sigma-Aldrich; ball-milled to 50 nm before mixing; synthesized in-house via hydrothermal method"
+    },
+    "role": {
+     "description": "free-form description of the component's role in the sample; the role vocabulary varies widely across fields (e.g. matrix/filler/dopant in composites, electrode/electrolyte/separator in batteries, support/active phase in catalysts), so this is left as an open string ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "matrix; filler; dopant; support; n-type layer; active material"
+    },
+    "fraction value": {
+     "description": "numerical value of the component fraction ^-^",
+     "type": [
+      "number",
+      "null"
+     ],
+     "examples": 95
+    },
+    "fraction unit": {
+     "description": "unit of the component fraction; common values include mol%, wt%, vol%, atomic%, mass fraction, mole fraction ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "vol%; wt%; mol%; atomic%"
+    },
+    "fraction description": {
+     "description": "free-form description of the fraction, useful for qualitative or imprecise reports such as 'trace amount', 'approximately 5 wt%', or batch-to-batch variation notes ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "trace amount; approximately 5 wt%; slight variation between batches"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "reference": {
+   "description": "a single reference linking the parent component to an entry in an external database. The scheme field is intentionally an open string so that any database (Materials Project, ICSD, COD, AFLOW, KMDS-internal materials, or any future database) can be referenced without modifying the schema. A single component may have multiple references, recording the same compound across multiple databases ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "name": {
+     "description": "human-readable name of the referenced compound; useful when it differs from the parent component's name (for example, when a database entry uses a different formula convention) ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Bi2Te3; bismuth telluride; graphene; Pt"
+    },
+    "scheme": {
+     "description": "name of the external database or reference scheme; free-form string ^-^",
+     "type": "string",
+     "examples": "Materials Project; ICSD; COD; AFLOW; KMDS material"
+    },
+    "id": {
+     "description": "identifier of the entry in the referenced database ^-^",
+     "type": "string",
+     "examples": "mp-568390; 65467; 1542617"
+    }
+   },
+   "required": [
+    "scheme",
+    "id"
+   ],
+   "additionalProperties": false
+  },
+  "figure": {
+   "description": "a figure extracted from the source publication ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "figure local id": {
+     "description": "local identifier for this figure within the JSON document. Format: 'f-NNN' ^-^",
+     "type": "string",
+     "pattern": "^f-[0-9]{3}$",
+     "examples": "f-001; f-002"
+    },
+    "Starrydata figure id": {
+     "description": "Starrydata figure id (integer); optional, populated after registration ^-^",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "figure name": {
+     "description": "name of the figure as printed in the publication. Used for human readability and consistency verification; not for identification ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Figure 1; Fig. 2; Scheme 1"
+    },
+    "caption summary": {
+     "description": "short summary of the figure caption ^-^",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "structure": {
+     "description": "brief structural description of the figure; a short summary of the visual structure (panels, axes, types, data series count). Suitable for one-glance overview ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "two-panel scatter plot with shared x-axis; single panel line graph; table with 4 columns and 12 rows"
+    },
+    "description": {
+     "description": "detailed objective textual description of the figure, sufficient for accessibility (visually impaired users) and for readers to reconstruct the underlying data without seeing the original image. Should include scale bars, axis structures, axis ticks, color coding, marker types, line styles, areas of overlap, axis discontinuities (broken axes), legend position, and any other visual details that affect interpretation. This field describes only what is objectively present, not how to extract data from it ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Plot has dual y-axes. Left y-axis (linear, 0-200 mu V/K) for Seebeck coefficient (red and blue curves). Right y-axis (log scale, 10^2 to 10^5 S/m) for electrical conductivity (green and black curves). Axis ticks at x=[300,400,500,600,700] K. Legend in upper right. Three series overlap around 400-450 K."
+    },
+    "digitization": {
+     "description": "sequential, prose-style instructions for digitizing the data from this figure. May include extraction order, recommended approach (automated tool vs. manual), specific handling of overlapping data regions, axis discontinuities (broken axes), dual-axis assignments, points to ignore (legends, tick labels), and any other practical guidance. Best practices for writing this field are evolving and will be refined based on curator experience ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Trace red circles first (5 points, no overlap, single y-axis). For 380-420 K range where blue and green overlap, use linear interpolation between the cleaner regions on either side. Caution: legend in upper right occupies coordinates approximately (700, 50) to (950, 180); exclude this region from automated tracing. Tick labels along axes may also be misread as data points by automated tools."
+    },
+    "graphs": {
+     "description": "graphs contained in this figure; subfigure structure (a, b, c, ...) is recorded inside each graph via 'subfigure id' rather than as a separate hierarchy level, keeping the structure flat ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/graph"
+     }
+    },
+    "comments": {
+     "description": "free-form notes about the figure ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "examples": "image quality is poor in the published PDF; supplementary version used for digitization"
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "figure local id"
+   ]
+  },
+  "graph": {
+   "description": "a single graph appearing within a figure or subfigure ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "graph local id": {
+     "description": "local identifier for this graph within the JSON document. Format: 'g-NNN' ^-^",
+     "type": "string",
+     "pattern": "^g-[0-9]{3}$",
+     "examples": "g-001; g-002"
+    },
+    "Starrydata figure id": {
+     "description": "Starrydata figure id (integer) corresponding to this graph; Starrydata's 'figure' granularity matches this schema's 'graph' level (one x-y plot per Starrydata figure record). Optional, populated after registration ^-^",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "graph name": {
+     "description": "name of the graph as printed in the publication (e.g. 'Fig. 2a'). For human readability and consistency verification ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Fig. 2a; Fig. 3 inset; Fig. 4 main"
+    },
+    "subfigure label": {
+     "description": "label of the subfigure containing this graph (e.g. 'a', 'b', 'inset'); leave empty if no subfigure structure ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "a; b; c; inset"
+    },
+    "caption summary": {
+     "description": "short summary of the caption text relevant to this graph (may be the subfigure caption or part of the figure caption) ^-^",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "axes": {
+     "description": "axes of this graph ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/axis"
+     }
+    },
+    "samples": {
+     "description": "list of sample local ids (from publication.samples[].sample local id) plotted in this graph ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "sample_markers": {
+     "description": "optional per-sample legend marker mapping for this graph, used to auto-assign extracted curves back to samples. One entry per series actually drawn. `sample local id` is the sample reference; `color` is the marker color as #RRGGBB (closest sRGB hex); `shape` is the marker glyph; `line_style` describes any connecting line. All fields may be null when the legend is not clearly visible. Omit samples drawn by lines-only (no markers) by leaving `shape` null. Provide this whenever the figure legend lets you tell series apart ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "properties": {
+       "sample local id": {
+        "description": "reference to publication.samples[].sample local id for this series ^-^",
+        "type": "string"
+       },
+       "color": {
+        "description": "marker color closest sRGB hex (#RRGGBB). Use lower-case hex. Example: '#e41a1c' for a red circle ^-^",
+        "type": [
+         "string",
+         "null"
+        ],
+        "pattern": "^#?[0-9A-Fa-f]{6}$"
+       },
+       "shape": {
+        "description": "marker glyph as seen in the legend ^-^",
+        "type": [
+         "string",
+         "null"
+        ],
+        "enum": [
+         "circle",
+         "square",
+         "triangle_up",
+         "triangle_down",
+         "triangle_left",
+         "triangle_right",
+         "diamond",
+         "star",
+         "cross",
+         "plus",
+         "x",
+         "hexagon",
+         "pentagon",
+         "dot",
+         "open_circle",
+         "open_square",
+         "open_triangle_up",
+         "open_triangle_down",
+         "open_diamond",
+         "other"
+        ]
+       },
+       "line_style": {
+        "description": "style of the line connecting markers (null if marker-only) ^-^",
+        "type": [
+         "string",
+         "null"
+        ],
+        "enum": [
+         "solid",
+         "dashed",
+         "dotted",
+         "dash_dot",
+         "none",
+         "other"
+        ]
+       }
+      },
+      "required": [
+       "sample local id"
+      ],
+      "additionalProperties": false
+     }
+    },
+    "structure": {
+     "description": "brief structural description of the graph; a short summary of the visual structure (panels, axes, types, data series count). Suitable for one-glance overview ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "two-panel scatter plot with shared x-axis; single panel line graph; table with 4 columns and 12 rows"
+    },
+    "description": {
+     "description": "detailed objective textual description of the graph, sufficient for accessibility (visually impaired users) and for readers to reconstruct the underlying data without seeing the original image. Should include scale bars, axis structures, axis ticks, color coding, marker types, line styles, areas of overlap, axis discontinuities (broken axes), legend position, and any other visual details that affect interpretation. This field describes only what is objectively present, not how to extract data from it ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Plot has dual y-axes. Left y-axis (linear, 0-200 mu V/K) for Seebeck coefficient (red and blue curves). Right y-axis (log scale, 10^2 to 10^5 S/m) for electrical conductivity (green and black curves). Axis ticks at x=[300,400,500,600,700] K. Legend in upper right. Three series overlap around 400-450 K."
+    },
+    "digitization": {
+     "description": "sequential, prose-style instructions for digitizing the data from this graph. May include extraction order, recommended approach (automated tool vs. manual), specific handling of overlapping data regions, axis discontinuities (broken axes), dual-axis assignments, points to ignore (legends, tick labels), and any other practical guidance. Best practices for writing this field are evolving and will be refined based on curator experience ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Trace red circles first (5 points, no overlap, single y-axis). For 380-420 K range where blue and green overlap, use linear interpolation between the cleaner regions on either side. Caution: legend in upper right occupies coordinates approximately (700, 50) to (950, 180); exclude this region from automated tracing. Tick labels along axes may also be misread as data points by automated tools."
+    },
+    "comments": {
+     "description": "free-form notes about this graph ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "graph local id"
+   ]
+  },
+  "axis": {
+   "description": "specification of one axis of a graph extracted from a figure, including the unit conversion needed to map the axis values into SI base units ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "axis": {
+     "description": "which axis of the graph ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "enum": [
+      "x",
+      "y",
+      "z",
+      "secondary x",
+      "secondary y",
+      "color",
+      "size"
+     ]
+    },
+    "quantity": {
+     "description": "physical quantity displayed on this axis. Always an object with 'term' (human-readable name) and 'ref' (JSON Pointer to a KMDS property vocabulary node when known). For data converted from external sources without measurement context (e.g. Starrydata), ref may be inferred to the most likely property node, with the inference recorded in the per-paper inference log ^-^",
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "term": {
+       "description": "human-readable name of the quantity ^-^",
+       "type": "string",
+       "examples": "Temperature; Seebeck coefficient; electrical conductivity"
+      },
+      "ref": {
+       "description": "JSON Pointer to a KMDS property vocabulary node when known; pattern starts with '#/properties/' ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "pattern": "^#/properties/"
+      }
+     },
+     "required": [
+      "term"
+     ],
+     "additionalProperties": false
+    },
+    "unit": {
+     "description": "unit as printed on the axis, in TeX notation as used throughout KMDS (e.g. 'mu V K^{-1}', 'W m^{-1} K^{-1}'). May be left null when the three unit_sources entries disagree and the human reviewer will resolve them later ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "mu V K^{-1}"
+    },
+    "unit_sources": {
+     "description": "unit as literally written at each of the three places it may appear in the paper. Fill each independently from its source; do NOT cross-check or normalize them. When a source is silent, set that entry to null. When all three agree, feel free to also mirror the value into `unit`; when they disagree leave `unit` null and the human reviewer will pick the correct one from the three entries ^-^",
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "axis_label": {
+       "description": "unit printed on the axis tick/title of the figure image itself (what the reader sees on the plot). In TeX notation ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "mu V K^{-1}"
+      },
+      "caption": {
+       "description": "unit as written in the figure caption below the plot. In TeX notation ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "mV K^{-1}"
+      },
+      "body": {
+       "description": "unit as written in the body text / Methods when that passage refers to this specific axis. In TeX notation ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "V K^{-1}"
+      }
+     },
+     "additionalProperties": false
+    },
+    "reference ticks": {
+     "description": "a small set of tick labels to anchor the axis range; useful when reconstructing data from figure images ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "examples": "[300, 400, 500, 600, 700]"
+    },
+    "scale": {
+     "description": "axis scale type ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "enum": [
+      "linear",
+      "log",
+      "log10",
+      "ln",
+      "reciprocal",
+      "other"
+     ]
+    },
+    "SI conversion": {
+     "description": "explicit formula to convert printed values into SI base units; use 'n/a' when not applicable. Example: 'value * 1e-6' for mu V to V ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "value * 1e-6; value + 273.15; n/a"
+    },
+    "comments": {
+     "description": "free-form notes about the axis, useful for non-standard axis configurations such as twin axes, broken axes, reciprocal scales for Arrhenius plots, or any other special considerations ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "examples": "secondary y-axis on the right shows resistivity; reciprocal temperature scale 1000/T used"
+    }
+   },
+   "additionalProperties": false
+  },
+  "table": {
+   "description": "a table extracted from the source publication, preserving headers and rows ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "table local id": {
+     "description": "local identifier for this table within the JSON document. Format: 't-NNN' ^-^",
+     "type": "string",
+     "pattern": "^t-[0-9]{3}$",
+     "examples": "t-001; t-002"
+    },
+    "Starrydata table id": {
+     "description": "Starrydata table id (integer); reserved for future Starrydata extension when a dedicated table table is added. Currently Starrydata stores tables as figures, but this field anticipates the proper table support ^-^",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "table name": {
+     "description": "name of the table as printed in the publication (e.g. 'Table 1', 'Table S2'); for human readability and consistency verification ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Table 1; Table S2"
+    },
+    "caption summary": {
+     "description": "short summary of the table caption ^-^",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "headers": {
+     "description": "column headers of the table ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "rows": {
+     "description": "rows of the table; each row is an array of cell values aligned with 'headers' ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "array",
+       "null"
+      ],
+      "items": {
+       "type": [
+        "string",
+        "number",
+        "null"
+       ]
+      }
+     }
+    },
+    "samples": {
+     "description": "list of sample local ids reported in this table ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "structure": {
+     "description": "brief structural description of the table; a short summary of the visual structure (panels, axes, types, data series count). Suitable for one-glance overview ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "two-panel scatter plot with shared x-axis; single panel line graph; table with 4 columns and 12 rows"
+    },
+    "description": {
+     "description": "detailed objective textual description of the table, sufficient for accessibility (visually impaired users) and for readers to reconstruct the underlying data without seeing the original image. Should include scale bars, axis structures, axis ticks, color coding, marker types, line styles, areas of overlap, axis discontinuities (broken axes), legend position, and any other visual details that affect interpretation. This field describes only what is objectively present, not how to extract data from it ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Plot has dual y-axes. Left y-axis (linear, 0-200 mu V/K) for Seebeck coefficient (red and blue curves). Right y-axis (log scale, 10^2 to 10^5 S/m) for electrical conductivity (green and black curves). Axis ticks at x=[300,400,500,600,700] K. Legend in upper right. Three series overlap around 400-450 K."
+    },
+    "digitization": {
+     "description": "sequential, prose-style instructions for digitizing the data from this table. May include extraction order, recommended approach (automated tool vs. manual), specific handling of overlapping data regions, axis discontinuities (broken axes), dual-axis assignments, points to ignore (legends, tick labels), and any other practical guidance. Best practices for writing this field are evolving and will be refined based on curator experience ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Trace red circles first (5 points, no overlap, single y-axis). For 380-420 K range where blue and green overlap, use linear interpolation between the cleaner regions on either side. Caution: legend in upper right occupies coordinates approximately (700, 50) to (950, 180); exclude this region from automated tracing. Tick labels along axes may also be misread as data points by automated tools."
+    },
+    "comments": {
+     "description": "free-form notes about this table ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "table local id"
+   ]
+  },
+  "passage": {
+   "description": "a passage of body text from the source publication that contains data referenced by this dataset; serves as a peer to figures and tables, recording text-only data sources (e.g. numeric values stated in the Results or Discussion sections, methods conditions, or other narrative descriptions). The internal structure of the passage's data is intentionally not modeled here; downstream data-management systems (e.g. Starrydata-aligned schemas) define how individual values within the passage are represented and linked back to this entry ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "passage local id": {
+     "description": "local identifier for this passage within the JSON document. Format: 'p-NNN' ^-^",
+     "type": "string",
+     "pattern": "^p-[0-9]{3}$",
+     "examples": "p-001; p-002"
+    },
+    "Starrydata passage id": {
+     "description": "Starrydata passage id (integer); reserved for future Starrydata extension. Currently Starrydata does not have a dedicated table for body-text passages ^-^",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "passage name": {
+     "description": "human-readable name of the passage (e.g. 'Abstract - peak ZT statement', 'Methods - synthesis') ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Abstract - peak ZT statement; Methods - synthesis"
+    },
+    "section": {
+     "description": "section of the publication where the passage appears ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "abstract; introduction; methods; results; discussion; conclusions; supplementary"
+    },
+    "text": {
+     "description": "verbatim or summarized text of the passage as relevant to the data being recorded ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "The Seebeck coefficient of BT-fine reached 230 mu V/K at 450 K, the highest among the three samples studied"
+    },
+    "samples": {
+     "description": "list of sample local ids referenced in this passage ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "comments": {
+     "description": "free-form notes about this passage ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    }
+   },
+   "additionalProperties": false,
+   "required": [
+    "passage local id"
+   ]
+  },
+  "author": {
+   "description": "an author of the publication. Combines structured name fields (given/family) with international identifiers (ORCID, Scopus author id), affiliations (allowing multiple), and a roles array describing the author's role(s) in the publication (first, last, corresponding, etc.) ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "given name": {
+     "description": "given name(s) of the author (first name and middle names) ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Yukari; Masaya; Ken"
+    },
+    "family name": {
+     "description": "family name (surname) of the author ^-^",
+     "type": "string",
+     "examples": "Katsura; Kumagai; Kurosaki"
+    },
+    "ORCID": {
+     "description": "ORCID identifier of the author in plain ID form (without the URL prefix); ORCID is the international standard researcher identifier ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^\\d{4}-\\d{4}-\\d{4}-\\d{3}[0-9X]$",
+     "examples": "0000-0001-2345-6789"
+    },
+    "affiliations": {
+     "description": "list of institutional affiliations of the author. Researchers may have multiple affiliations (cross appointments, visiting positions, etc.) ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "$ref": "#/$defs/affiliation"
+     }
+    },
+    "email address": {
+     "description": "email address of the author, as published in the paper ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "format": "email"
+    },
+    "Scopus author id": {
+     "description": "Scopus author identifier (numeric string) ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^\\d+$",
+     "examples": "12345678900"
+    },
+    "roles": {
+     "description": "list of roles this author plays in the publication. Common values include 'first' (first author), 'last' (last author, often the senior PI), 'corresponding' (corresponding author), 'co-first' (co-first author), 'co-last', 'co-corresponding', and 'equal contribution'. An author may have multiple roles (e.g. both 'first' and 'corresponding') ^-^",
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "enum": [
+       "first",
+       "last",
+       "corresponding",
+       "co-first",
+       "co-last",
+       "co-corresponding",
+       "equal contribution"
+      ]
+     },
+     "uniqueItems": true,
+     "examples": "[\"first\", \"corresponding\"]; [\"last\"]; [\"co-first\"]; []"
+    }
+   },
+   "required": [
+    "family name"
+   ],
+   "additionalProperties": false
+  },
+  "affiliation": {
+   "description": "an institutional affiliation of an author. Includes the institution name, country, and optionally the ROR (Research Organization Registry) URL for unambiguous identification ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "name": {
+     "description": "institutional name as written in the publication ^-^",
+     "type": "string",
+     "examples": "National Institute for Materials Science; University of Tokyo; RIKEN"
+    },
+    "country": {
+     "description": "country of the institution ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Japan; United States; Korea"
+    },
+    "ROR": {
+     "description": "Research Organization Registry URL of the institution; the official ROR identifier in URL form. ROR is an open, community-led registry of research organization identifiers ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "format": "uri",
+     "pattern": "^https://ror\\.org/[a-z0-9]+$",
+     "examples": "https://ror.org/02kpeqv85; https://ror.org/057zh3y96"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "journal": {
+   "description": "the journal in which the publication appeared. Includes the full journal name, ISO 4 standard abbreviation (with periods), and initials, plus standard identifiers (ISSN, eISSN) and the publisher ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "name": {
+     "description": "full journal name as published ^-^",
+     "type": "string",
+     "examples": "Materials Transactions; Nature; Journal of the American Chemical Society"
+    },
+    "abbreviation": {
+     "description": "ISO 4 standard journal abbreviation, with periods. This is the most widely used abbreviation form in materials and chemistry literature (e.g. Nature, Science, ACS, RSC use this form). Vancouver-style abbreviations (no periods) can be derived by removing periods ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Mater. Trans.; J. Am. Chem. Soc.; Phys. Rev. B"
+    },
+    "initials": {
+     "description": "compact initials form of the journal name, useful for graph legends and very compact citations ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "MT; JACS; PRB; Nature"
+    },
+    "ISSN": {
+     "description": "International Standard Serial Number (print version), in hyphenated 4-4 format ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^\\d{4}-\\d{3}[0-9X]$",
+     "examples": "1345-9678"
+    },
+    "eISSN": {
+     "description": "ISSN of the electronic version, in hyphenated 4-4 format ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^\\d{4}-\\d{3}[0-9X]$",
+     "examples": "1347-5320"
+    },
+    "publisher": {
+     "description": "name of the publisher ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "Elsevier; Springer Nature; The Japan Institute of Metals and Materials"
+    },
+    "Scopus source id": {
+     "description": "Scopus source identifier of the journal (numeric string) ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^\\d+$",
+     "examples": "29242"
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "additionalProperties": false
+  },
+  "citation": {
+   "description": "structured citation block providing both the constituent parts of the bibliographic citation and ready-to-use formatted citation strings in multiple styles. The 'authors' sub-block holds 4 alternative author name formats (G. Family / Family G. / Given Family / Family, Given) and 'journal' holds 3 forms (name / abbreviation / initials), allowing users to assemble any custom citation style by combining parts. The 'format' sub-block provides commonly-used preformatted citations ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "authors": {
+     "description": "author name lists in 4 alternative formats. Field names use 'G.' as shorthand for given-name initial (e.g. Yukari -> Y.). All 4 lists contain the same authors in the same order, just differently formatted, so users can pick the format matching their target citation style ^-^",
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "G. Family": {
+       "description": "given-name initial followed by family name, space-separated. Example: 'Y. Katsura' ^-^",
+       "type": [
+        "array",
+        "null"
+       ],
+       "items": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "examples": "[\"Y. Katsura\", \"M. Kumagai\"]"
+      },
+      "Family G.": {
+       "description": "family name followed by given-name initial, space-separated. Example: 'Katsura Y.' ^-^",
+       "type": [
+        "array",
+        "null"
+       ],
+       "items": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "examples": "[\"Katsura Y.\", \"Kumagai M.\"]"
+      },
+      "Given Family": {
+       "description": "full given name followed by family name, space-separated. Example: 'Yukari Katsura' ^-^",
+       "type": [
+        "array",
+        "null"
+       ],
+       "items": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "examples": "[\"Yukari Katsura\", \"Masaya Kumagai\"]"
+      },
+      "Family, Given": {
+       "description": "family name, comma, full given name. Example: 'Katsura, Yukari' ^-^",
+       "type": [
+        "array",
+        "null"
+       ],
+       "items": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "examples": "[\"Katsura, Yukari\", \"Kumagai, Masaya\"]"
+      }
+     },
+     "additionalProperties": false
+    },
+    "journal": {
+     "description": "journal name in 3 alternative forms (full name, ISO abbreviation with periods, initials) ^-^",
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "name": {
+       "description": "full journal name ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "Materials Transactions"
+      },
+      "abbreviation": {
+       "description": "ISO 4 standard abbreviation with periods ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "Mater. Trans.; J. Am. Chem. Soc."
+      },
+      "initials": {
+       "description": "compact initials form ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "MT; JACS; PRB"
+      }
+     },
+     "additionalProperties": false
+    },
+    "year": {
+     "description": "year of publication, integer ^-^",
+     "type": [
+      "integer",
+      "null"
+     ],
+     "examples": 2014
+    },
+    "volume": {
+     "description": "volume number as a string ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "55"
+    },
+    "issue": {
+     "description": "issue number as a string ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "8"
+    },
+    "first page": {
+     "description": "first page number as a string ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "1215"
+    },
+    "last page": {
+     "description": "last page number as a string ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "1218"
+    },
+    "article number": {
+     "description": "article number for journals using article-number-based pagination (e.g. Nature Communications, Scientific Reports). When article number is not assigned but page range is needed in this field, use single-hyphen page range string (e.g. '1215-1218'). Use null when neither applies ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "examples": "12345; 1215-1218"
+    },
+    "DOI": {
+     "description": "Digital Object Identifier of the publication ^-^",
+     "type": [
+      "string",
+      "null"
+     ],
+     "pattern": "^10\\.\\d{4,9}/\\S+$",
+     "examples": "10.2320/matertrans.E-M2014821"
+    },
+    "format": {
+     "description": "ready-to-use formatted citation strings in multiple styles. Field order: lowercase original-style names (key, legend, legend etal, inline) come first, ordered roughly machine-use to human-use; followed by capitalized established style names in alphabetical order (APA, BibTeX, IEEE, Nature, Science, Vancouver). New styles can be added; lowercase original styles take precedence in ordering ^-^",
+     "type": [
+      "object",
+      "null"
+     ],
+     "properties": {
+      "key": {
+       "description": "BibTeX-style citation key, format 'familylastname + year + title-first-word'. Useful for filenames and machine processing ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "kumagai2014effect"
+      },
+      "legend": {
+       "description": "shortest human-readable label, family name + year. Designed for graph legends and slide annotations ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "Kumagai 2014"
+      },
+      "legend etal": {
+       "description": "graph-legend style with et al. for multi-author publications. Single-author papers use 'Family year'; two-author papers use 'Family1 & Family2 year'; three or more authors use 'Family et al. year' ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "Kumagai et al. 2014; Kumagai & Kurosaki 2014; Smith 2020"
+      },
+      "inline": {
+       "description": "smallest acceptable inline citation including journal initials, volume, first page, year. Format follows Phys. Rev. style: 'Family et al., Initials Volume, FirstPage (Year)' ^-^",
+       "type": [
+        "string",
+        "null"
+       ],
+       "examples": "Kumagai et al., MT 55, 1215 (2014)"
+      },
+      "APA": {
+       "description": "APA (American Psychological Association) format ^-^",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "BibTeX": {
+       "description": "BibTeX format for LaTeX ^-^",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "IEEE": {
+       "description": "IEEE format ^-^",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "Nature": {
+       "description": "Nature journal style ^-^",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "Science": {
+       "description": "Science journal style ^-^",
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "Vancouver": {
+       "description": "Vancouver style (medical/biomedical, no periods in journal abbreviation) ^-^",
+       "type": [
+        "string",
+        "null"
+       ]
+      }
+     },
+     "additionalProperties": true
+    }
+   },
+   "additionalProperties": false
+  },
+  "process": {
+   "description": "a single processing or synthesis step for a sample. A sample typically has multiple steps performed in experimental order. Capture common methods like 'arc melting', 'ball milling', 'spark plasma sintering', 'hot pressing', 'annealing', 'quenching' ^-^",
+   "type": [
+    "object",
+    "null"
+   ],
+   "properties": {
+    "step order": {
+     "description": "1-based order in the full procedure (step 1 = first)",
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "method": {
+     "description": "name of the synthesis/processing method exactly as written in the paper (e.g. 'arc melting', 'high-energy ball milling', 'spark plasma sintering', 'annealing', 'quenching')",
+     "type": "string"
+    },
+    "conditions": {
+     "description": "free-form conditions/parameters for this step: temperature, pressure, atmosphere, duration, rotation speed, etc. Example: '1073 K for 30 min under 50 MPa in Ar'. Keep it concise.",
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "description": {
+     "description": "additional free-form notes about this step",
+     "type": [
+      "string",
+      "null"
+     ]
+    }
+   },
+   "required": [
+    "method"
+   ]
+  }
+ }
+}

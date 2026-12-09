@@ -137,4 +137,18 @@ if sys.platform == 'darwin':
         name='AutoLineDigitizer.app',
         icon=None,
         bundle_identifier='com.lineformer.autolinedigitizer',
+        info_plist={
+            # Allow the embedded WebView (wpd-auto) to load HTTP from the NIMS
+            # intranet. macOS WKWebView blocks plain-HTTP loads by default (ATS).
+            'NSAppTransportSecurity': {
+                'NSAllowsArbitraryLoads': False,
+                'NSExceptionDomains': {
+                    'nims.go.jp': {
+                        'NSIncludesSubdomains': True,
+                        'NSExceptionAllowsInsecureHTTPLoads': True,
+                        'NSExceptionRequiresForwardSecrecy': False,
+                    },
+                },
+            },
+        },
     )

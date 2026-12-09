@@ -653,3 +653,76 @@ def extract_figures_via_mineru(pdf_path, dpi=200, min_size=200, conf=0.45,
             print(f"{seq} chart(s)")
     finally:
         doc.close()
+
+
+# ---------------------------------------------------------------------------
+# MinerU via subprocess (for envs on Python 3.8 where transformers won't load)
+# ---------------------------------------------------------------------------
+_MINERU_SUBPROC_RUNNER = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "mineru_runner", "run.py",
+)
+_MINERU_SUBPROC_VENV_PY = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "mineru_runner", ".venv", "bin", "python",
+)
+
+
+def mineru_subprocess_available():
+    return (os.path.exists(_MINERU_SUBPROC_RUNNER)
+            and os.path.exists(_MINERU_SUBPROC_VENV_PY))
+
+
+def extract_figures_via_mineru_subprocess(pdf_path, dpi=200, conf=0.45,
+                                          min_size=200, verbose=False):
+    """Run MinerU via a subprocess in a dedicated Python 3.12 venv.
+
+    Returns the same (image_bgr, meta) tuples as extract_figures_via_mineru,
+    so callers can use either path transparently.
+    """
+    import subprocess
+    import tempfile
+    if not mineru_subprocess_available():
+        return
+    with tempfile.TemporaryDirectory(prefix="mineru_") as tmpdir:
+        try:
+            r = subprocess.run(
+                [_MINERU_SUBPROC_VENV_PY, _MINERU_SUBPROC_RUNNER,
+                 pdf_path, tmpdir,
+                 "--dpi", str(dpi), "--conf", str(conf),
+                 "--min-size", str(min_size)],
+                capture_output=True, text=True, timeout=600,
+            )
+        except subprocess.TimeoutExpired:
+            if verbose:
+                print("[mineru subprocess] timeout")
+            return
+        if r.returncode != 0:
+            if verbose:
+                print(f"[mineru subprocess] exit {r.returncode}: {r.stderr[:500]}")
+            return
+        import json
+        manifest_path = os.path.join(tmpdir, "manifest.json")
+        if not os.path.exists(manifest_path):
+            return
+        with open(manifest_path) as f:
+            m = json.load(f)
+        for fig in m.get("figures", []):
+            img_path = os.path.join(tmpdir, fig["file"])
+            img = cv2.imread(img_path)
+            if img is None:
+                continue
+            yield img, {
+                "page": fig["page"],
+                "img_idx_on_page": fig["idx_on_page"],
+                "width": fig["width"],
+                "height": fig["height"],
+                "caption": "",
+                "format": "mineru-subprocess-crop",
+                "render_dpi": dpi,
+                "bbox_px": fig["bbox_px"],
+                "page_size_px": fig["page_size_px"],
+                "detector": "mineru-subprocess",
+                "det_class": fig["det_class"],
+                "conf": fig["conf"],
+            }

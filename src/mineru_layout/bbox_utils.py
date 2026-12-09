@@ -1,4 +1,5 @@
 # Copyright (c) Opendatalab. All rights reserved.
+from __future__ import annotations
 import math
 
 import numpy as np
