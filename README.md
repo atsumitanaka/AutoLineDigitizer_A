@@ -155,6 +155,81 @@ Optional pieces:
   `python tools/starrydata_upload.py export.json --commit` (NIMS network only;
   the client routes through the NIMS proxy automatically).
 
+## Streamlit curation pipeline (fork-specific)
+
+This fork ships an additional Streamlit app (`src/app.py`) used for
+reading papers end-to-end into a local materials database and comparing
+them against the public Starrydata corpus. The desktop (Flet) app above
+remains the single-figure digitizer; the Streamlit app is the wrapper
+that ties KMDS extraction → wpd-auto → SI conversion → DB ingest →
+cross-paper visualization together.
+
+Run it in the `LineFormer` conda env:
+
+```bash
+conda activate LineFormer
+cd ~/Documents/AutoLineDigitizer_A
+streamlit run src/app.py --server.port 8502
+```
+
+What the Streamlit app adds on top of the desktop digitizer:
+
+1. **Paper → wpd-auto tab** — full per-paper pipeline
+   - Step 1–2: upload PDF, auto-detect figures (MinerU-first), auto-register
+     each figure as a wpd-auto project on the NIMS intranet.
+   - Step 2 names series automatically via KMDS `graph.sample_markers`
+     (color+shape match → real sample name instead of `diamond #700`).
+   - Step 3.5: per-graph unit inspection (`axis.unit_sources`
+     axis_label / caption / body side-by-side) with a ⚠ flag when the
+     three sources disagree.
+   - Step 4: bulk-pull wpd-auto results into one DataFrame (x-sorted,
+     orphan-safe, color-cached).
+   - Step 4.1: per-series KMDS sample assignment UI (auto-match by
+     wpd-auto color vs KMDS marker color, with a manual override dropdown
+     per fig).
+   - Step 4.5: **SI unit conversion via Pint**, matching Starrydata2's
+     `physics_pint.py` conventions (`to_base_units()` with custom
+     `emu = 1e-3 A·m²` and manual CGS-EM table for Oe/G/kG; TeX
+     notation normalizer handles `mu V K^{-1}` → `uV * K**-1`).
+   - Step 5: **Starrydata overlay** — drops the user's SI-converted data
+     onto the public Starrydata cache for the matching property pair,
+     grouped per `(fig, sample_name)` so each sub-panel stays its own line.
+
+2. **Data Browser tab** — browse the local DuckDB at `~/.ald_data.duckdb`
+   - Paper / sample / measurement tables with per-fig plots and a
+     cross-paper `(prop_x, prop_y)` property-pair overlay.
+   - Unit inspection table (same `unit_sources` view).
+   - Legend marker inspection table (`graph.sample_markers`).
+   - **Point editing round-trip**: download a fig's stored points as a
+     StarryDigitizer ZIP, edit at <https://starry-digitizer.vercel.app/>
+     (fork with postMessage save), re-upload the saved ZIP — edits land
+     back in `curve_points` and flag the rows `edited_by_user=TRUE`.
+   - **Ingest protection**: re-ingesting the same paper preserves
+     manually-edited rows by default; opt-in checkboxes let the user
+     wipe prior rows, force-overwrite locked rows, or flag the fresh
+     ingest as already-fixed.
+   - Orphan cleanup button: deletes legacy `orphan-*` rows that have a
+     non-orphan twin at the same `(fig, series_label)`.
+
+3. **KMDS extraction tab** — Claude / Gemini PDF → KMDS JSON with the
+   fork's extended schema:
+   - `axis.unit_sources` (3-source unit record)
+   - `graph.sample_markers` (per-series color/shape/line_style for
+     round-tripping the legend)
+   See `src/extraction_prompt.md` and
+   `src/publication_extension_v15.2.5_nullable.json`.
+
+See [CHANGELOG.md](CHANGELOG.md) for the full list of fork changes.
+
+### Related forks used by this pipeline
+
+- [`atsumitanaka/starry-digitizer`](https://github.com/atsumitanaka/starry-digitizer)
+  — fork of `t29mato/starry-digitizer` with a `postMessage` bridge on
+  both load (`load-project`) and save (`starrydigitizer-saved`) so a
+  host iframe (data browser) can send a project ZIP in and receive the
+  edited one back. Production deployment:
+  <https://starry-digitizer.vercel.app/>.
+
 ## Image Attribution
 
 Demo images are used under the following licenses:
