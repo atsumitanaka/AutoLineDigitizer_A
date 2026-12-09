@@ -820,40 +820,52 @@ def _render_sidebar():
     _render_ai_sidebar()
     st.sidebar.divider()
 
-    # wpd-auto deployment selector. The iframe src, healthz probe and
-    # /api/v1/* calls all route through _wpd_auto_base() so switching here
-    # takes effect in one place. "Harvest local" is for developing the
-    # starrydata/wpd-auto-figharvest fork against this Streamlit UI.
+    # wpd-auto backend selector. The iframe URL (where the user does the
+    # manual review) and the API URL (where Step 2 extract/calibrate +
+    # Step 4 pull hit /api/v1/*) are tracked separately, since the
+    # frontend-only Harvest local server (localhost:8090) has no backend —
+    # splitting them lets you develop UI tweaks locally while still hitting
+    # the full NIMS backend for the actual digitize work.
     st.sidebar.header("🔗 wpd-auto バックエンド")
-    _WPD_AUTO_PRESETS = {
-        "NIMS production":
-            "http://starryai.nims.go.jp/wpd-auto/",
-        "Harvest local (localhost:8090)":
-            "http://localhost:8090/",
-        "Custom…": "custom",
+    _NIMS = "http://starryai.nims.go.jp/wpd-auto/"
+    _LOCAL = "http://localhost:8090/"
+    _WPD_MODES = {
+        "NIMS production (全部 NIMS)":
+            (_NIMS, _NIMS),
+        "Harvest UI + NIMS API (推奨: UI 開発)":
+            (_LOCAL, _NIMS),
+        "Harvest local (全部ローカル — 要 backend)":
+            (_LOCAL, _LOCAL),
+        "Custom…": ("custom", "custom"),
     }
-    _preset = st.sidebar.selectbox(
-        "デプロイ先",
-        options=list(_WPD_AUTO_PRESETS.keys()),
+    _mode = st.sidebar.selectbox(
+        "モード",
+        options=list(_WPD_MODES.keys()),
         index=0,
-        key="_wpd_auto_preset",
-        help="iframe src と API 呼び出しの両方がここで選んだ URL に向きます。"
-             "Harvest local は `cd ~/Documents/wpd-auto-figharvest/frontend && "
-             "python3 -m http.server 8090 -d dist` が走っている前提。",
+        key="_wpd_auto_mode",
+        help="iframe = 画面に出す wpd-auto、API = /api/v1 の呼び先。"
+             "Harvest local は `cd ~/Documents/wpd-auto-figharvest/frontend "
+             "&& python3 -m http.server 8090 -d dist` を前提。全部ローカル "
+             "は wpd-auto backend も自分で立てる必要があります。",
     )
-    if _preset == "Custom…":
-        _custom = st.sidebar.text_input(
-            "Custom wpd-auto base URL",
-            value=st.session_state.get("_wpd_auto_custom_url",
-                                        "http://localhost:8090/"),
-            key="_wpd_auto_custom_url",
-            help="末尾のスラッシュを含めてください。",
+    if _mode == "Custom…":
+        _iframe = st.sidebar.text_input(
+            "iframe URL",
+            value=st.session_state.get("_wpd_auto_iframe_custom", _LOCAL),
+            key="_wpd_auto_iframe_custom",
         )
-        st.session_state["_wpd_auto_base"] = _custom
+        _api = st.sidebar.text_input(
+            "API URL (末尾 / は含む、/api/v1 は不要)",
+            value=st.session_state.get("_wpd_auto_api_custom", _NIMS),
+            key="_wpd_auto_api_custom",
+        )
     else:
-        st.session_state["_wpd_auto_base"] = _WPD_AUTO_PRESETS[_preset]
+        _iframe, _api = _WPD_MODES[_mode]
+    st.session_state["_wpd_auto_iframe"] = _iframe
+    st.session_state["_wpd_auto_api"] = _api
     st.sidebar.caption(
-        f"現在: `{st.session_state['_wpd_auto_base']}`"
+        f"iframe: `{_iframe}`  \n"
+        f"API: `{_api}`"
     )
 
     st.sidebar.divider()
@@ -2546,7 +2558,7 @@ def paper_to_wpda_tab(config):
         app_build = 82
         app_commit = "379acbd0c0c276bf44ffeb4ae3a240116ab6be67"
         try:
-            _hz = _rqa.get(_wpd_auto_base() + "healthz",
+            _hz = _rqa.get(_wpd_auto_api_root() + "healthz",
                             timeout=5).json()
             _app = _hz.get("app") or {}
             app_version = _app.get("version", app_version)
@@ -4261,21 +4273,39 @@ def _render_unit_sources_table(kmds: dict, title_suffix: str = "") -> None:
         )
 
 
+_WPD_AUTO_DEFAULT = "http://starryai.nims.go.jp/wpd-auto/"
+
+
+def _ensure_trailing_slash(u: str) -> str:
+    return u if u.endswith("/") else u + "/"
+
+
 def _wpd_auto_base() -> str:
-    """Current wpd-auto base URL as picked in the sidebar, always ending
-    with '/'. Falls back to the NIMS production instance when the sidebar
-    hasn't been rendered yet (e.g. first module import)."""
-    base = st.session_state.get("_wpd_auto_base",
-                                "http://starryai.nims.go.jp/wpd-auto/")
-    if not base.endswith("/"):
-        base = base + "/"
-    return base
+    """Alias for _wpd_auto_iframe_base — kept so older call sites don't
+    need to change in one pass. Prefer the explicit `_wpd_auto_iframe_base`
+    or `_wpd_auto_api_root` below going forward."""
+    return _wpd_auto_iframe_base()
+
+
+def _wpd_auto_iframe_base() -> str:
+    """URL for the review iframe (what the user sees). Defaults to NIMS
+    production when the sidebar hasn't been rendered yet."""
+    return _ensure_trailing_slash(
+        st.session_state.get("_wpd_auto_iframe", _WPD_AUTO_DEFAULT))
+
+
+def _wpd_auto_api_root() -> str:
+    """URL for /api/v1/* and /healthz (where extract/calibrate/pull hit).
+    Separate from the iframe base so you can run the UI locally against a
+    remote backend during UI development."""
+    return _ensure_trailing_slash(
+        st.session_state.get("_wpd_auto_api", _WPD_AUTO_DEFAULT))
 
 
 def _wpd_auto_api_base() -> str:
-    """{_wpd_auto_base()}api/v1 — the prefix every /extract, /calibrate,
-    /collect call lives under."""
-    return _wpd_auto_base() + "api/v1"
+    """{_wpd_auto_api_root()}api/v1 — the prefix every /extract,
+    /calibrate, /collect call lives under."""
+    return _wpd_auto_api_root() + "api/v1"
 
 
 def _cleanup_orphans_for_paper(conn, paper_doi: str) -> dict:
