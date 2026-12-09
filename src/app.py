@@ -2829,7 +2829,12 @@ def paper_to_wpda_tab(config):
                         color_rgb = palette[si % len(palette)]
                     datasetColl.append({
                         "name": series_name,
-                        "axesName": "XY" if axesColl else "",
+                        # Always point at "XY" so that if auto-calibration
+                        # failed and the user later calibrates by hand in
+                        # wpd-auto, the dataset becomes live immediately
+                        # (otherwise the Dataset panel shows "Axes: None"
+                        # and View Data stays empty).
+                        "axesName": "XY",
                         "colorRGB": color_rgb,
                         "metadataKeys": [],
                         "data": data_pts,
