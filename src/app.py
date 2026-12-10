@@ -5639,10 +5639,9 @@ def main():
                "DuckDB, unify units to SI via Pint, and overlay on the "
                "public [Starrydata](https://github.com/starrydata) corpus.")
 
-    # Header-level notice for missing or outdated weights — checked before the
-    # sidebar loads models so users see the ⚠️ before Streamlit tries to import
-    # a checkpoint that doesn't exist yet.
-    _render_update_banner()
+    # (The upstream weights-update banner lived here; it was tied to the
+    # Models tab that was removed. Local ML weights are optional now — the
+    # wpd-auto backend path doesn't need them — so no banner is required.)
 
     config = _render_sidebar()
     infer_module, chartdete_module = _load_models(config)
