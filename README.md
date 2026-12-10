@@ -59,23 +59,81 @@ no cloud writes are made without an explicit button.
 
 ### インストール手順（初回のみ・約 15 分）
 
-**1. ツールを揃える**（既に入っていればスキップ）
+**⚡ ワンコマンド install（推奨）**
 
-ターミナル (Launchpad → その他 → ターミナル) を開いて 1 行ずつ実行:
+事前準備は Homebrew / winget を入れておくだけ。あとはターミナル (Mac) /
+PowerShell (Windows) に以下 1 行を貼って Enter:
+
+**macOS / Linux**
 
 ```bash
-# Homebrew (Mac のパッケージマネージャ)
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+curl -fsSL https://raw.githubusercontent.com/starrydata/FigHarvest/feature/v0.9-flet-upgrade/install.sh | bash
+```
 
-# miniforge (conda の軽量版) + git
+Homebrew がまだ無い場合は先に:
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+**Windows 10/11 (PowerShell)**
+
+```powershell
+iwr https://raw.githubusercontent.com/starrydata/FigHarvest/feature/v0.9-flet-upgrade/install.ps1 | iex
+```
+
+スクリプトが自動で:
+- `git` / `miniforge (conda)` を winget/brew で入れる
+- `~/Documents/FigHarvest` に clone
+- conda env `LineFormer` 作成 + 依存 pip install
+- 起動方法を表示
+
+**手動で入れたい場合** は下の「手動セットアップ (詳細)」を参照。
+
+### 起動方法（毎回これだけ）
+
+install が終わったら、以降は:
+
+**macOS / Linux**
+
+```bash
+bash ~/Documents/FigHarvest/run.sh
+```
+
+**Windows (PowerShell)**
+
+```powershell
+powershell -ExecutionPolicy Bypass -File $HOME\Documents\FigHarvest\run.ps1
+```
+
+ブラウザで自動的に <http://localhost:8502/> が開きます。停止は `Ctrl+C`。
+
+> `run.sh` / `run.ps1` は `--server.address 127.0.0.1` で起動するので、**ご自身の
+> 端末からだけ**アクセス可能です (同じ Wi-Fi の他人からは到達不可)。
+
+### 手動セットアップ (詳細)
+
+スクリプトが使えない環境向けに、手順を分解しておきます。
+
+**1. ツールを揃える**（既に入っていればスキップ）
+
+```bash
+# macOS
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 brew install miniforge git
+```
+
+```powershell
+# Windows
+winget install Git.Git
+winget install CondaForge.Miniforge3
 ```
 
 **2. FigHarvest をダウンロード**
 
 ```bash
 cd ~/Documents
-git clone https://github.com/starrydata/FigHarvest.git
+git clone -b feature/v0.9-flet-upgrade https://github.com/starrydata/FigHarvest.git
 ```
 
 **3. Python 環境を作る**（~10 分、重めのパッケージが入ります）
@@ -87,7 +145,7 @@ conda activate LineFormer
 pip install -r requirements.txt
 ```
 
-もし `requirements.txt` でエラーが出た場合は、以下を代わりに実行:
+`requirements.txt` でエラーが出た場合は最小構成を試す:
 
 ```bash
 pip install streamlit duckdb pint opencv-python pandas plotly \
@@ -95,22 +153,16 @@ pip install streamlit duckdb pint opencv-python pandas plotly \
             huggingface_hub transformers httpx
 ```
 
-（LineFormer / ChartDete の ML モデル重みは任意です。wpd-auto が
-バックエンドで持っているので、ローカルで走らせない限り不要）
+LineFormer / ChartDete の ML モデル重みは任意です。wpd-auto が
+バックエンドで持っているので、ローカルで走らせない限り不要。
 
-### 起動方法（毎回これだけ）
+**4. 起動**
 
 ```bash
 conda activate LineFormer
 cd ~/Documents/FigHarvest
 streamlit run src/app.py --server.port 8502 --server.address 127.0.0.1
 ```
-
-実行するとブラウザが自動で開き <http://localhost:8502/> が表示されます。
-
-- `--server.address 127.0.0.1` を付けると**ご自身の Mac からだけ**
-  アクセスできます（同じ Wi-Fi にいる他人からはアクセス不可）。
-- 終了するにはターミナルで `Ctrl + C`。
 
 ### 初回起動時にすること
 
@@ -128,12 +180,24 @@ streamlit run src/app.py --server.port 8502 --server.address 127.0.0.1
 
 ### バージョンアップ
 
-新機能リリース時は以下を実行するだけ:
+**ワンコマンド install を使った場合**: 再度 install スクリプトを走らせる
+だけで、`git pull` + 依存の追加 install が自動で走ります:
+
+```bash
+# macOS / Linux
+bash ~/Documents/FigHarvest/install.sh
+```
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -File $HOME\Documents\FigHarvest\install.ps1
+```
+
+**手動運用の場合**:
 
 ```bash
 cd ~/Documents/FigHarvest
 git pull
-# 依存が追加された場合のみ:
 conda activate LineFormer && pip install -r requirements.txt
 ```
 

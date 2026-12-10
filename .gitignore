@@ -207,7 +207,6 @@ eval_summary.csv
 
 # Leftover scratch
 one.py
-run.sh
 pdf_extract.py
 pdf_processor.py
 
