@@ -1958,6 +1958,13 @@ def _render_single_image_pipeline(img, name, infer_module, chartdete_module, con
             use_container_width=True,
         )
         _wpd_src = _wpd_auto_base()
+        _wpd_bust = st.session_state.get("_wpd_iframe_bust", 0)
+        if st.button("🔄 wpd-auto iframe を再読み込み",
+                     key="wpd_iframe_reload_1"):
+            st.session_state["_wpd_iframe_bust"] = _wpd_bust + 1
+            st.rerun()
+        _wpd_src_busted = (f"{_wpd_src}?_={_wpd_bust}"
+                           if _wpd_bust else _wpd_src)
         components.html(
             f"""
 <style>
@@ -1972,7 +1979,7 @@ def _render_single_image_pipeline(img, name, infer_module, chartdete_module, con
   then reload. Or use the new-tab link below.
 </div>
 <iframe id="wpda-frame"
-        src="{_wpd_src}"
+        src="{_wpd_src_busted}"
         allow="clipboard-read; clipboard-write"></iframe>
 """,
             height=780,
@@ -2997,6 +3004,15 @@ def paper_to_wpda_tab(config):
     st.subheader("3. wpd-auto で確認・手動修正")
     import streamlit.components.v1 as components
     _wpd_src3 = _wpd_auto_base()
+    _wpd_bust3 = st.session_state.get("_wpd_iframe_bust", 0)
+    if st.button("🔄 wpd-auto iframe を再読み込み",
+                 key="wpd_iframe_reload_3",
+                 help="iframe 内の wpd-auto 側を強制再読込します (ブラウザ "
+                      "キャッシュをバイパスするため src にクエリ付加)。"):
+        st.session_state["_wpd_iframe_bust"] = _wpd_bust3 + 1
+        st.rerun()
+    _wpd_src3_busted = (f"{_wpd_src3}?_={_wpd_bust3}"
+                        if _wpd_bust3 else _wpd_src3)
     components.html(
         f"""
 <style>
@@ -3004,12 +3020,12 @@ def paper_to_wpda_tab(config):
     border-radius:4px; }}
 </style>
 <iframe id="wpda-frame"
-        src="{_wpd_src3}"
+        src="{_wpd_src3_busted}"
         allow="clipboard-read; clipboard-write"></iframe>
 """,
         height=840,
     )
-    st.caption(f"iframe src: `{_wpd_src3}` (サイドバーで切替可)")
+    st.caption(f"iframe src: `{_wpd_src3_busted}` (サイドバーで切替可)")
 
     st.divider()
     # ── Unit info from the current KMDS, shown BEFORE pulling data so the
