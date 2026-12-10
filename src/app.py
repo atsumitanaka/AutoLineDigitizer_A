@@ -744,35 +744,40 @@ def create_wpd_tar(img, wpd_json, project_name="project"):
 
 def _render_ai_sidebar():
     """Render AI provider / API key / model selector in the sidebar.
-    Writes to session_state so any tab can read them."""
-    def _load_key(fname):
-        p = os.path.expanduser(fname)
-        if os.path.exists(p):
-            try: return open(p).read().strip()
-            except Exception: return ""
-        return ""
 
-    def _save_key(fname, val):
-        p = os.path.expanduser(fname)
-        try:
-            with open(p, "w") as f: f.write(val)
-            os.chmod(p, 0o600)
-        except Exception: pass
+    Keys live ONLY in the current browser session (st.session_state) and in
+    OS environment variables read at startup. We deliberately do NOT persist
+    them to disk, because Streamlit's default server binding exposes the
+    same key to every browser that connects — the previous ~/.ald_*_api_key
+    files meant one user's key would be auto-loaded for anyone else who
+    opened the sidebar. With this change, each browser session enters its
+    own key (or inherits it from GEMINI_API_KEY / ANTHROPIC_API_KEY env
+    vars set by the server operator) and no state crosses between users.
+    """
+    _env_gemini = os.environ.get("GEMINI_API_KEY", "").strip()
+    _env_claude = os.environ.get("ANTHROPIC_API_KEY", "").strip()
 
     st.sidebar.header("🤖 AI 自動抽出")
+    st.sidebar.caption(
+        "🔐 キーはこのブラウザセッションのみ保持（別ブラウザには共有されません）。"
+        "起動時に `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` の環境変数も読みます。"
+    )
     provider = st.sidebar.radio(
         "プロバイダ", options=["Gemini", "Claude"], index=1,
         horizontal=True, key="sb_ai_provider",
     )
 
     if provider == "Gemini":
-        saved = _load_key("~/.ald_gemini_api_key")
         api_key = st.sidebar.text_input(
-            "Gemini API キー", value=saved, type="password",
-            placeholder="AIzaSy...", key="sb_gemini_key",
+            "Gemini API キー", type="password",
+            placeholder=("AIzaSy..." if not _env_gemini
+                          else "(env GEMINI_API_KEY 設定済)"),
+            key="sb_gemini_key",
+            help="空欄のときは env var GEMINI_API_KEY にフォールバック。"
+                 "disk には保存しません。",
         )
-        if api_key and api_key != saved:
-            _save_key("~/.ald_gemini_api_key", api_key)
+        if not api_key:
+            api_key = _env_gemini
         @st.cache_data(ttl=3600, show_spinner=False)
         def _list_gemini_models(key):
             import requests as _rql
@@ -797,13 +802,16 @@ def _render_ai_sidebar():
             "モデル", options=live, index=0, key="sb_gemini_model",
         )
     else:  # Claude
-        saved = _load_key("~/.ald_claude_api_key")
         api_key = st.sidebar.text_input(
-            "Claude API キー", value=saved, type="password",
-            placeholder="sk-ant-...", key="sb_claude_key",
+            "Claude API キー", type="password",
+            placeholder=("sk-ant-..." if not _env_claude
+                          else "(env ANTHROPIC_API_KEY 設定済)"),
+            key="sb_claude_key",
+            help="空欄のときは env var ANTHROPIC_API_KEY にフォールバック。"
+                 "disk には保存しません。",
         )
-        if api_key and api_key != saved:
-            _save_key("~/.ald_claude_api_key", api_key)
+        if not api_key:
+            api_key = _env_claude
         model = st.sidebar.selectbox(
             "モデル",
             options=["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-7"],
@@ -5797,13 +5805,19 @@ def vlm_kmds_tab():
     st.markdown("Claude-assisted curation and KMDS canonical-term matching.")
 
     # --- Anthropic API key ---
+    # Session-only input (never prefilled from env in the display field so a
+    # key set by the server operator doesn't auto-populate for other users
+    # who open this page). Env ANTHROPIC_API_KEY is still read as a
+    # fallback at call time.
     env_key = os.environ.get("ANTHROPIC_API_KEY", "")
     st.text_input(
-        "ANTHROPIC_API_KEY (also read from env var)",
-        value=st.session_state.get("vlm_api_key", "") or env_key,
+        "ANTHROPIC_API_KEY (session only)",
         type="password", key="vlm_api_key",
-        help="Session-only. Env var wins if both are set. "
-             "The Single Image tab's ✦ Claude buttons read this value.",
+        placeholder=("sk-ant-..." if not env_key
+                      else "(env ANTHROPIC_API_KEY detected; leave blank to use it)"),
+        help="This text input lives in your browser session only and is "
+             "NOT written to disk. If left blank, the server's env var "
+             "ANTHROPIC_API_KEY is used instead at call time.",
     )
     active_key = (st.session_state.get("vlm_api_key") or env_key).strip()
     st.caption(("🟢 Key is active — Claude buttons in other tabs are enabled."
