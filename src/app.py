@@ -742,6 +742,50 @@ def create_wpd_tar(img, wpd_json, project_name="project"):
     return tar_buffer
 
 
+def _render_user_sidebar():
+    """Per-user session name. On a shared starryai deployment this is the
+    discriminator between everyone's local DB and their wpd-auto work:
+    each name maps to its own ~/.ald_data_<slug>.duckdb and is also sent
+    as the X-WPD-User header when registering projects with wpd-auto.
+    The name is self-declared (label, not auth) — same contract as
+    wpd-auto's own "sign in". It does not grant any permission.
+    """
+    import re as _re_u
+    st.sidebar.header("👤 ユーザー")
+    st.sidebar.caption(
+        "wpd-auto の Signed-in-as と合わせてください。"
+        "同じ名前で立ち上げた人は同じローカル DB を共有します。"
+    )
+    _default = (st.session_state.get("_ald_user")
+                or os.environ.get("ALD_USER")
+                or os.environ.get("USER")
+                or "atsumitanaka")
+    name = st.sidebar.text_input(
+        "セッションユーザー名", value=_default,
+        key="_ald_user_input",
+        help="英数 / _ / - のみ。DB ファイル名に使われます。",
+    )
+    # Sanitize: anything that's not safe for a filename slug falls back
+    # to a dash. Keep it short so ls -la is readable.
+    slug = _re_u.sub(r"[^A-Za-z0-9_\-]+", "-", (name or "guest").strip())[:40]
+    slug = slug.strip("-") or "guest"
+    st.session_state["_ald_user"] = slug
+    st.sidebar.caption(
+        f"DB: `~/.ald_data_{slug}.duckdb`"
+    )
+
+
+def _current_user() -> str:
+    return st.session_state.get("_ald_user", "guest")
+
+
+def _user_db_path() -> str:
+    """Per-user DuckDB file under the home directory. Shared starryai
+    deployment uses one file per self-declared user; local personal use
+    just gets ~/.ald_data_<your-login>.duckdb all to yourself."""
+    return os.path.expanduser(f"~/.ald_data_{_current_user()}.duckdb")
+
+
 def _render_ai_sidebar():
     """Render AI provider / API key / model selector in the sidebar.
 
@@ -825,6 +869,8 @@ def _render_ai_sidebar():
 
 def _render_sidebar():
     """Render sidebar settings shared across all tabs; return a config dict."""
+    _render_user_sidebar()
+    st.sidebar.divider()
     _render_ai_sidebar()
     st.sidebar.divider()
 
@@ -2507,11 +2553,19 @@ def paper_to_wpda_tab(config):
     st.divider()
     # ── Step 2: Auto digitize + create works in wpd-auto ──
     st.subheader("2. Auto digitize → wpd-auto へ登録")
+    # Prefill from the sidebar session user so the wpd-auto X-WPD-User
+    # header and the local DB file both use the same identity. The user
+    # can still override it here (e.g. to post to wpd-auto under a
+    # different name without switching DBs).
     user_col, btn_col = st.columns([1, 3])
     with user_col:
         batch_user = st.text_input(
-            "wpd-auto user", value="atsumitanaka",
+            "wpd-auto user",
+            value=_current_user(),
             key="paper_wpda_batch_user",
+            help="サイドバー「👤 ユーザー」と合わせておくのが推奨。"
+                 "ここだけ変えると wpd-auto 上では別名で、"
+                 "ローカル DB は元のユーザー名のままになります。",
         )
     with btn_col:
         st.write("")
@@ -3575,7 +3629,7 @@ def paper_to_wpda_tab(config):
                 try:
                     import ald_db
                     import json as _jdb
-                    conn = ald_db.connect()
+                    conn = ald_db.connect(_user_db_path())
                     kmds = {}
                     kr = ss.get("paper_claudeproj_json_text", "") or ""
                     if kr.strip():
@@ -4578,9 +4632,10 @@ def _apply_sd_zip_to_db(conn, paper_doi: str, fig: int, zip_bytes: bytes) -> dic
 def data_browser_tab():
     """📊 Local accumulator browser — papers / samples / cross-paper plot."""
     st.subheader("📊 データブラウザ (蓄積された論文)")
+    st.caption(f"DB: `{_user_db_path()}` (サイドバーでユーザー切替可)")
     import ald_db, pandas as _pd, json as _jb
     try:
-        conn = ald_db.connect()
+        conn = ald_db.connect(_user_db_path())
     except Exception as e:
         st.error(f"DB 接続失敗: {e}")
         return
