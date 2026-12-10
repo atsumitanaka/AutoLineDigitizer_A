@@ -38,16 +38,125 @@ extractor, use upstream.
 | — | Data Browser | Browse the local DuckDB, edit extracted points in StarryDigitizer, clean up orphan rows |
 | — | Claude+KMDS | Call Claude / Gemini on the PDF to produce the KMDS JSON that drives everything above |
 
-Everything lives in `~/.ald_data.duckdb` + `~/Desktop/<paper>_kmds/`;
+Everything lives in `~/Documents/FigHarvest/<user>.duckdb` +
+`~/Desktop/<paper>_kmds/`;
 no cloud writes are made without an explicit button.
 
-## Prerequisites
+## 🚀 チームメンバー向けセットアップガイド (日本語)
+
+**FigHarvest はご自身の Mac にインストールしてお使いいただきます**
+（共有サーバー運用はセキュリティ対策中のため、現時点では個人インストール
+推奨です）。API キー・抽出した DB・編集データすべてご自身の手元に
+保管されるため、他のユーザーから見られる心配はありません。
+
+### 必要なもの
+
+- **Mac** (Apple Silicon / Intel どちらも可)
+- **NIMS イントラネット**（wpd-auto バックエンド `starryai.nims.go.jp`
+  へのアクセス、または VPN）
+- **Claude もしくは Gemini の API キー**（各自の Anthropic / Google
+  アカウントで取得。費用はご自身の契約に請求されます）
+
+### インストール手順（初回のみ・約 15 分）
+
+**1. ツールを揃える**（既に入っていればスキップ）
+
+ターミナル (Launchpad → その他 → ターミナル) を開いて 1 行ずつ実行:
+
+```bash
+# Homebrew (Mac のパッケージマネージャ)
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# miniforge (conda の軽量版) + git
+brew install miniforge git
+```
+
+**2. FigHarvest をダウンロード**
+
+```bash
+cd ~/Documents
+git clone https://github.com/starrydata/FigHarvest.git
+```
+
+**3. Python 環境を作る**（~10 分、重めのパッケージが入ります）
+
+```bash
+cd ~/Documents/FigHarvest
+conda create -n LineFormer python=3.8 -y
+conda activate LineFormer
+pip install -r requirements.txt
+```
+
+もし `requirements.txt` でエラーが出た場合は、以下を代わりに実行:
+
+```bash
+pip install streamlit duckdb pint opencv-python pandas plotly \
+            requests PyMuPDF numpy matplotlib scipy scikit-image \
+            huggingface_hub transformers httpx
+```
+
+（LineFormer / ChartDete の ML モデル重みは任意です。wpd-auto が
+バックエンドで持っているので、ローカルで走らせない限り不要）
+
+### 起動方法（毎回これだけ）
+
+```bash
+conda activate LineFormer
+cd ~/Documents/FigHarvest
+streamlit run src/app.py --server.port 8502 --server.address 127.0.0.1
+```
+
+実行するとブラウザが自動で開き <http://localhost:8502/> が表示されます。
+
+- `--server.address 127.0.0.1` を付けると**ご自身の Mac からだけ**
+  アクセスできます（同じ Wi-Fi にいる他人からはアクセス不可）。
+- 終了するにはターミナルで `Ctrl + C`。
+
+### 初回起動時にすること
+
+ブラウザが開いたら、左サイドバーで以下を設定:
+
+1. **👤 ユーザー**: 自分の名前を入力（英数 / `_` / `-` のみ）
+   - ここで入れた名前で DB ファイルが自動作成されます:
+     `~/Documents/FigHarvest/<あなたの名前>.duckdb`
+   - Finder の「書類 → FigHarvest」で中身が確認できます
+2. **🤖 AI 自動抽出**: プロバイダ (Claude / Gemini) を選んで API キーを
+   入力 — ブラウザセッションのみに保持、ディスクには書きません
+3. **🔗 wpd-auto バックエンド**: 通常は `NIMS production` のまま
+
+これで Paper → wpd-auto タブに PDF をドロップすれば解析開始できます。
+
+### バージョンアップ
+
+新機能リリース時は以下を実行するだけ:
+
+```bash
+cd ~/Documents/FigHarvest
+git pull
+# 依存が追加された場合のみ:
+conda activate LineFormer && pip install -r requirements.txt
+```
+
+### 困ったとき
+
+- **ブラウザが開かない**: 手動で <http://localhost:8502/> にアクセス
+- **`conda: command not found`**: ターミナルを閉じて開き直す
+- **`pip install` で失敗**: Xcode Command Line Tools の
+  インストール (`xcode-select --install`) が必要なことがあります
+- **wpd-auto iframe が読めない**: NIMS ネットワーク内か、
+  NIMS VPN 接続中かを確認
+- **その他**: この README の下部 (英語) にも記述あり、または
+  チーム Slack / GitHub issue で質問してください
+
+---
+
+## Prerequisites (technical details)
 
 | Thing | Why | Where |
 |-------|-----|-------|
-| `LineFormer` conda env (Python 3.8) | Streamlit app + pint + duckdb + opencv + requests | `conda create -n LineFormer python=3.8 && pip install streamlit duckdb pint opencv-python pandas plotly requests` |
+| `LineFormer` conda env (Python 3.8) | Streamlit app + pint + duckdb + opencv + requests | `conda create -n LineFormer python=3.8 && pip install -r requirements.txt` |
 | wpd-auto backend | Steps 2-4 digitize via the NIMS intranet wpd-auto service at `http://starryai.nims.go.jp/wpd-auto/` | NIMS intranet only |
-| Claude / Gemini API key | Claude+KMDS tab calls one of them to turn a PDF into a KMDS JSON | Settings panel in-app or `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` |
+| Claude / Gemini API key | Claude+KMDS tab calls one of them to turn a PDF into a KMDS JSON | Settings panel in-app (session-only); optional env var `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` |
 | LineFormer + ChartDete model weights | Only needed if you also want local line/axis extraction (optional — wpd-auto handles the main path) | See [upstream release page](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer/releases/latest) for `iter_3000.pth` + `checkpoint.pth` |
 
 The data browser's point editor uses our StarryDigitizer fork
@@ -58,17 +167,24 @@ already deployed at <https://starry-digitizer.vercel.app/>.
 
 ```bash
 conda activate LineFormer
-cd ~/Documents/AutoLineDigitizer_A
-streamlit run src/app.py --server.port 8502
+cd ~/Documents/FigHarvest
+streamlit run src/app.py --server.port 8502 --server.address 127.0.0.1
 ```
 
 Open <http://localhost:8502/> in the browser. Streamlit's auto-reload
 means edits to `src/app.py` take effect on the next click — no restart.
 
+**Why `--server.address 127.0.0.1`?** Streamlit defaults to `0.0.0.0`
+(bind on all interfaces), which exposes the app to everyone on the same
+Wi-Fi — they'd see the API key entered in the sidebar and could spend
+your Anthropic / Google budget. Binding to `127.0.0.1` restricts the app
+to your own machine.
+
 ## The data model
 
-`src/ald_db.py` creates / migrates a DuckDB at `~/.ald_data.duckdb`
-with four tables:
+`src/ald_db.py` creates / migrates a DuckDB at
+`~/Documents/FigHarvest/<user>.duckdb` (per-user file, name picked from
+the sidebar 👤 ユーザー input) with four tables:
 
 ```
 papers        (doi, title, journal, year, authors_json, abstract,
