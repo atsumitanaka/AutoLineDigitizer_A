@@ -5123,40 +5123,79 @@ def scatter_tab(config):
 
 
 def starrydata_tab():
-    """Tab 4: upload approved digitizations to Starrydata2/3."""
-    st.markdown("Push digitizations to **Starrydata2** (NIMS staging/production) or **Starrydata3** (local KMDS).")
-    with st.expander("Starrydata2 (NIMS internal API)"):
-        st.write("Set `SD2_TOKEN` env var or `~/.sd2_token` file. NIMS network only.")
-        base = st.text_input("Base URL", value="https://starrydata-stg.nims.go.jp",
-                             key="sd2_base")
-        export_json = st.file_uploader("Upload export.json (from tools/build_export_from_kmds)",
-                                       type=["json"], key="sd2_export")
-        commit = st.checkbox("Commit (uncheck for DRY-RUN)", value=False, key="sd2_commit")
-        if st.button("Push to Starrydata2", key="sd2_push"):
-            if export_json is None:
-                st.error("Upload an export.json first.")
-            else:
-                try:
-                    import tempfile, subprocess, os as _os
-                    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
-                        tmp.write(export_json.read())
-                        export_path = tmp.name
-                    args = [
-                        sys.executable,
-                        _os.path.join(_project_root, "tools", "starrydata_upload.py"),
-                        export_path, "--base", base,
-                    ]
-                    if commit:
-                        args.append("--commit")
-                    with st.spinner("Uploading…"):
-                        r = subprocess.run(args, capture_output=True, text=True, timeout=120)
-                    st.code(r.stdout + "\n---STDERR---\n" + r.stderr, language="text")
-                    if r.returncode == 0:
-                        st.success("Upload finished.")
-                    else:
-                        st.error(f"Upload script exited with code {r.returncode}")
-                except Exception as e:
-                    st.error(f"Upload failed: {e}")
+    """Tab 4: produce an export JSON for Starrydata2/3.
+
+    The browser-side "Push to Starrydata2" button used to invoke
+    tools/starrydata_upload.py directly with the server operator's own
+    ~/.sd2_token, which meant anyone who could reach this Streamlit page
+    could post to Starrydata2 under the operator's name with no login.
+    That button has been removed; this tab now only builds the export
+    JSON and the user runs the upload CLI themselves (with their own
+    token) outside the shared app. Same for Starrydata3.
+    """
+    st.markdown(
+        "Produce an **export JSON** that you can then push to Starrydata2 "
+        "(NIMS staging/production) **from your own machine** using your "
+        "own API token."
+    )
+    st.warning(
+        "🔒 共有サーバー上では投稿ボタンは**無効**です。この画面では "
+        "export JSON を組み立てるだけ。実際の送信は各自の Mac で "
+        "`tools/starrydata_upload.py` を CLI 実行してください "
+        "(各人の ~/.sd2_token / $SD2_TOKEN を使用)。"
+    )
+
+    with st.expander("Starrydata2 (NIMS internal API) — CLI 手順", expanded=True):
+        st.markdown(
+            "1. 下のアップローダから export.json を選ぶ → 下に手順表示  \n"
+            "2. 自分の Mac にその JSON をダウンロード  \n"
+            "3. `~/.sd2_token` に自分の API トークンを置く (chmod 600)  \n"
+            "4. 下に表示されるコマンドを自分のターミナルで実行"
+        )
+        base = st.text_input(
+            "Base URL",
+            value="https://starrydata-stg.nims.go.jp",
+            key="sd2_base",
+            help="CLI にそのまま渡される引数。staging なら -stg、本番なら無印。",
+        )
+        export_json = st.file_uploader(
+            "Export JSON (tools/build_export_from_kmds の出力)",
+            type=["json"], key="sd2_export",
+        )
+        commit = st.checkbox(
+            "Commit (uncheck: dry-run)", value=False, key="sd2_commit",
+            help="チェック無しなら CLI 側で DRY-RUN モード。",
+        )
+
+        st.divider()
+        if export_json is not None:
+            st.success(f"✅ `{export_json.name}` 読み込み済 ({len(export_json.getvalue())} bytes)")
+            st.download_button(
+                "⬇ export.json をダウンロード",
+                data=export_json.getvalue(),
+                file_name=export_json.name,
+                mime="application/json",
+                key="sd2_export_dl",
+                use_container_width=True,
+            )
+            _flag = " --commit" if commit else ""
+            st.code(
+                f"# ① ~/.sd2_token に自分の API トークンを置く\n"
+                f"# ② 以下を実行:\n"
+                f"python tools/starrydata_upload.py \\\n"
+                f"  ~/Downloads/{export_json.name} \\\n"
+                f"  --base {base}{_flag}",
+                language="bash",
+            )
+        else:
+            st.info("👆 export JSON を選ぶと、ここに手順が表示されます。")
+
+        st.caption(
+            "ℹ️ 共有サーバー運用時のポリシー: "
+            "API トークン保護・監査性のため、この UI からは投稿しません。"
+            "ローカル個人運用 (`--server.address 127.0.0.1`) なら "
+            "過去の投稿機能を復活させる専用コマンドが別途必要です。"
+        )
 
     with st.expander("Starrydata3 (local KMDS)"):
         try:
@@ -5164,9 +5203,10 @@ def starrydata_tab():
             st.write("Client module available.")
         except Exception as e:
             st.warning(f"Starrydata3 client not available: {e}")
-        url = st.text_input("Starrydata3 URL", value="", key="sd3_url")
-        key = st.text_input("API key", value="", type="password", key="sd3_key")
-        st.caption("Full Starrydata3 upload flow will be wired here — coming in a follow-up.")
+        st.caption(
+            "Starrydata3 投稿も同じ理由でこの UI からは無効。"
+            "将来的に user 認証を実装後に再有効化予定。"
+        )
 
 
 # -----------------------------------------------------------------------------
