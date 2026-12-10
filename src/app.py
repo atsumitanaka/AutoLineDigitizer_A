@@ -771,7 +771,7 @@ def _render_user_sidebar():
     slug = slug.strip("-") or "guest"
     st.session_state["_ald_user"] = slug
     st.sidebar.caption(
-        f"DB: `~/.ald_data_{slug}.duckdb`"
+        f"DB: `~/Documents/FigHarvest/{slug}.duckdb`"
     )
 
 
@@ -779,11 +779,19 @@ def _current_user() -> str:
     return st.session_state.get("_ald_user", "guest")
 
 
+# Keep DBs under ~/Documents/FigHarvest/ so Finder shows them without
+# having to toggle hidden files. Per-user filename inside the folder,
+# one DB per self-declared user.
+ALD_DB_DIR = os.path.expanduser("~/Documents/FigHarvest")
+
+
 def _user_db_path() -> str:
-    """Per-user DuckDB file under the home directory. Shared starryai
-    deployment uses one file per self-declared user; local personal use
-    just gets ~/.ald_data_<your-login>.duckdb all to yourself."""
-    return os.path.expanduser(f"~/.ald_data_{_current_user()}.duckdb")
+    """Per-user DuckDB file at ~/Documents/FigHarvest/<slug>.duckdb.
+    The folder is created on first access so no manual setup is needed.
+    Shared starryai deployment uses one file per self-declared user
+    there; local personal use gets its own file in the same folder."""
+    os.makedirs(ALD_DB_DIR, exist_ok=True)
+    return os.path.join(ALD_DB_DIR, f"{_current_user()}.duckdb")
 
 
 def _render_ai_sidebar():
