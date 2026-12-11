@@ -303,18 +303,16 @@ else:
 
         _lic_opts = st.pills(
             "License を絞る",
-            ["CC BY (any)", "CC BY 4.0 のみ", "CC0 / Public Domain",
+            ["CC BY", "CC0 / Public Domain",
              "CC BY-SA/ND", "CC BY-NC*", "Elsevier TDM", "closed/unknown"],
             selection_mode="multi",
-            default=["CC BY (any)", "CC0 / Public Domain"],
+            default=["CC BY", "CC0 / Public Domain"],
+            help="CC BY は 2.0/3.0/4.0 全バージョンを含む (core permissions は同じ)。",
         )
         if _lic_opts:
             _mask = pd.Series(False, index=filtered.index)
-            if "CC BY (any)" in _lic_opts:
+            if "CC BY" in _lic_opts:
                 _mask |= (filtered["license_status"] == "cc_by")
-            if "CC BY 4.0 のみ" in _lic_opts:
-                _mask |= ((filtered["license_status"] == "cc_by")
-                           & (filtered["license_ver"] == "4.0"))
             if "CC0 / Public Domain" in _lic_opts:
                 _mask |= (filtered["license_status"] == "cc0")
             if "CC BY-SA/ND" in _lic_opts:
