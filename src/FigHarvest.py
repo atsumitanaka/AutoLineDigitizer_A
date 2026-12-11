@@ -1833,13 +1833,18 @@ def _render_single_image_pipeline(img, name, infer_module, chartdete_module, con
                 "sidebar to enter it by hand.")
 
         # ---- ✦ Claude assistance ----
-        api_key = (st.session_state.get("vlm_api_key", "")
+        # Pull the Claude key from the sidebar (sidebar _ai_key is the
+        # active provider's key) with env fallback. The old dedicated
+        # Claude + KMDS tab input was removed as part of the UI cleanup;
+        # the sidebar 🤖 AI 自動抽出 section is now the single source.
+        api_key = (st.session_state.get("_ai_key", "")
                    or os.environ.get("ANTHROPIC_API_KEY", "")).strip()
         with st.expander("✦ Claude assistance (axis names, legend labels)",
                          expanded=False):
             if not api_key:
-                st.caption("Set ANTHROPIC_API_KEY in the Claude + KMDS tab "
-                           "(or as an env var) to unlock these buttons.")
+                st.caption("Set the Claude key in the sidebar "
+                           "(🤖 AI 自動抽出 → Claude) or the "
+                           "ANTHROPIC_API_KEY env var to unlock these buttons.")
             axis_props_key = f"axis_props_{img_bytes_key}"
             legend_key = f"legend_names_{img_bytes_key}"
             c1, c2 = st.columns(2)
@@ -5320,19 +5325,9 @@ def vlm_kmds_tab():
     """Claude + KMDS: PDF upload → AI extraction → Starrydata-like review."""
     ss = st.session_state
 
-    # --- PDF uploader (shared via session_state with Paper → wpd-auto tab) ---
-    pdf_file = st.file_uploader(
-        "論文 PDF", type=["pdf"], key="vlm_kmds_pdf_upload",
-        help="Paper → wpd-auto タブでアップ済ならそれが自動で使われます",
-    )
-    if pdf_file is not None:
-        ss["paper_wpda_pdf_bytes"] = pdf_file.getvalue()
-        ss["paper_wpda_pdf_name"] = pdf_file.name
-    pdf_name = ss.get("paper_wpda_pdf_name")
-    if pdf_name:
-        st.caption(f"現在の PDF: `{pdf_name}`")
-
-    # --- AI extraction section ---
+    # --- AI extraction section (its Step 2 includes the PDF uploader
+    # shared via session_state with Paper → wpd-auto, so no separate
+    # uploader needed here any more) ---
     _ai_kmds_extraction_section(ss)
 
     st.divider()
@@ -5374,144 +5369,105 @@ def vlm_kmds_tab():
         st.info("上の「🚀 AI で抽出開始」を押すと、ここに Starrydata 風の "
                 "レビュー画面が出ます。")
 
+    # ── 🧰 Advanced Tools (rarely needed, collapsed by default) ──
+    # Niche utilities kept available but moved out of the main flow so
+    # the tab reads top-to-bottom as "extract → review → done". Opens
+    # only if the curator explicitly clicks.
     st.divider()
-    st.markdown("Claude-assisted curation and KMDS canonical-term matching.")
+    with st.expander("🧰 Advanced Tools", expanded=False):
 
-    # --- Anthropic API key ---
-    # Session-only input (never prefilled from env in the display field so a
-    # key set by the server operator doesn't auto-populate for other users
-    # who open this page). Env ANTHROPIC_API_KEY is still read as a
-    # fallback at call time.
-    env_key = os.environ.get("ANTHROPIC_API_KEY", "")
-    st.text_input(
-        "ANTHROPIC_API_KEY (session only)",
-        type="password", key="vlm_api_key",
-        placeholder=("sk-ant-..." if not env_key
-                      else "(env ANTHROPIC_API_KEY detected; leave blank to use it)"),
-        help="This text input lives in your browser session only and is "
-             "NOT written to disk. If left blank, the server's env var "
-             "ANTHROPIC_API_KEY is used instead at call time.",
-    )
-    active_key = (st.session_state.get("vlm_api_key") or env_key).strip()
-    st.caption(("🟢 Key is active — Claude buttons in other tabs are enabled."
-                if active_key else
-                "⚪ No key set — Claude buttons remain disabled."))
-
-    st.divider()
-
-    # --- KMDS vocabulary matcher ---
-    st.subheader("KMDS vocabulary lookup")
-    try:
-        import kmds_vocab
-        vocab_ok = kmds_vocab.available()
-    except Exception as e:
-        st.error(f"kmds_vocab unavailable: {e}")
-        vocab_ok = False
-
-    if vocab_ok:
-        q = st.text_input("Look up a property name",
-                          placeholder="e.g. Seebeck coefficient, "
-                                      "Discharge capacity, Voltage",
-                          key="kmds_vocab_query")
-        if q.strip():
-            match = kmds_vocab.match(q.strip())
-            if match:
-                is_ext = kmds_vocab.is_extension(match)
-                unit = kmds_vocab.unit_of(match) or "—"
-                icon = "🔵 extension" if is_ext else "✅ official"
-                st.success(f"**{match}** ({icon}) · default unit: `{unit}`")
-            else:
-                st.warning(f"'{q}' is not in the KMDS vocabulary. "
-                           "It would be created as an extension term on first use.")
-    else:
-        st.info("KMDS vocabulary not loaded (ncmrd_schema_tanaka.json missing?).")
-
-    st.divider()
-
-    # --- KMDS record viewer ---
-    st.subheader("KMDS record viewer / editor")
-    st.caption("Upload a `<paper>_kmds/paper.json` (or any KMDS record JSON) "
-               "to inspect and edit as a flat table. Save the edited JSON back "
-               "with the download button.")
-    rec_file = st.file_uploader("Upload paper.json", type=["json"],
-                                key="kmds_rec_upload")
-    if rec_file is not None:
+        # --- KMDS vocabulary matcher ---
+        st.markdown("#### KMDS vocabulary lookup")
+        st.caption(
+            "既知プロパティ名が KMDS 公式語彙にあるか / extension として追加 "
+            "されるかの事前確認。"
+        )
         try:
-            record = json.loads(rec_file.read().decode("utf-8"))
+            import kmds_vocab
+            vocab_ok = kmds_vocab.available()
         except Exception as e:
-            st.error(f"Failed to parse JSON: {e}")
-            return
-        try:
-            from kmds_editor import flatten_record, apply_text_edits
-            rows = flatten_record(record)
-            df = pd.DataFrame(
-                [{"path": ".".join(str(x) for x in r["path"]),
-                  "value": r.get("text_value", "")}
-                 for r in rows]
+            st.error(f"kmds_vocab unavailable: {e}")
+            vocab_ok = False
+
+        if vocab_ok:
+            q = st.text_input(
+                "Look up a property name",
+                placeholder="e.g. Seebeck coefficient, Discharge capacity, Voltage",
+                key="kmds_vocab_query",
             )
-            edited = st.data_editor(
-                df, use_container_width=True, num_rows="fixed",
-                key="kmds_rec_editor",
-                column_config={"path": st.column_config.TextColumn(disabled=True)},
-            )
-            if st.button("Apply edits → Download updated JSON",
-                         key="kmds_apply"):
-                try:
-                    new_record = copy.deepcopy(record)
-                    edit_rows = []
-                    for r, (_, row) in zip(rows, edited.iterrows()):
-                        edit_rows.append({**r, "text_value": row["value"]})
-                    apply_text_edits(new_record, edit_rows)
-                    st.download_button(
-                        "⬇️ Download updated paper.json",
-                        data=json.dumps(new_record, indent=2,
-                                        ensure_ascii=False).encode("utf-8"),
-                        file_name=f"edited_{rec_file.name}",
-                        mime="application/json",
-                        key="kmds_dl",
+            if q.strip():
+                match = kmds_vocab.match(q.strip())
+                if match:
+                    is_ext = kmds_vocab.is_extension(match)
+                    unit = kmds_vocab.unit_of(match) or "—"
+                    icon = "🔵 extension" if is_ext else "✅ official"
+                    st.success(f"**{match}** ({icon}) · default unit: `{unit}`")
+                else:
+                    st.warning(
+                        f"'{q}' is not in the KMDS vocabulary. "
+                        "It would be created as an extension term on first use."
                     )
-                    st.success("Edits applied. Click the download button above.")
-                except Exception as e:
-                    st.error(f"apply_text_edits failed: {e}")
-        except Exception as e:
-            st.error(f"kmds_editor failed: {e}")
+        else:
+            st.info("KMDS vocabulary not loaded (ncmrd_schema_tanaka.json missing?).")
 
-    st.divider()
+        st.divider()
 
-    # --- Extract KMDS from PDF (heavy — uses Claude Sonnet) ---
-    with st.expander("Extract a fresh KMDS record from a PDF (heavy — uses Claude)"):
-        st.caption("Runs kmds_parallel.extract_kmds_parallel() on the uploaded "
-                   "PDF: bibliography, samples, measurements, all parallel Claude "
-                   "calls. Requires ANTHROPIC_API_KEY and a few minutes.")
-        pdf_up = st.file_uploader("PDF", type=["pdf"], key="kmds_extract_pdf")
-        if pdf_up is not None and active_key:
-            if st.button("Extract KMDS (this will take 1-3 min)",
-                         key="kmds_run"):
+        # --- KMDS record viewer / flat-table editor ---
+        st.markdown("#### KMDS record viewer / editor")
+        st.caption(
+            "既存の `<paper>_kmds/paper.json` を平テーブルで開いて手修正、"
+            "書き戻し用 JSON をダウンロード。"
+        )
+        rec_file = st.file_uploader(
+            "Upload paper.json", type=["json"], key="kmds_rec_upload"
+        )
+        if rec_file is not None:
+            try:
+                record = json.loads(rec_file.read().decode("utf-8"))
+            except Exception as e:
+                st.error(f"Failed to parse JSON: {e}")
+                record = None
+            if record is not None:
                 try:
-                    import tempfile, kmds_parallel
-                    with tempfile.NamedTemporaryFile(suffix=".pdf",
-                                                    delete=False) as tmp:
-                        tmp.write(pdf_up.getvalue()); pdf_path = tmp.name
-                    with tempfile.TemporaryDirectory() as out_dir:
-                        with st.spinner("Claude parallel extraction…"):
-                            os.environ["ANTHROPIC_API_KEY"] = active_key
-                            rec = kmds_parallel.extract_kmds_parallel(
-                                pdf_path, output_dir=out_dir,
+                    from kmds_editor import flatten_record, apply_text_edits
+                    rows = flatten_record(record)
+                    df = pd.DataFrame(
+                        [{"path": ".".join(str(x) for x in r["path"]),
+                          "value": r.get("text_value", "")}
+                         for r in rows]
+                    )
+                    edited = st.data_editor(
+                        df, use_container_width=True, num_rows="fixed",
+                        key="kmds_rec_editor",
+                        column_config={
+                            "path": st.column_config.TextColumn(disabled=True)},
+                    )
+                    if st.button("Apply edits → Download updated JSON",
+                                 key="kmds_apply"):
+                        try:
+                            new_record = copy.deepcopy(record)
+                            edit_rows = []
+                            for r, (_, row) in zip(rows, edited.iterrows()):
+                                edit_rows.append({**r, "text_value": row["value"]})
+                            apply_text_edits(new_record, edit_rows)
+                            st.download_button(
+                                "⬇️ Download updated paper.json",
+                                data=json.dumps(new_record, indent=2,
+                                                ensure_ascii=False).encode("utf-8"),
+                                file_name=f"edited_{rec_file.name}",
+                                mime="application/json",
+                                key="kmds_dl",
                             )
-                        st.success("Extraction done.")
-                        st.download_button(
-                            "⬇️ Download paper.json",
-                            data=json.dumps(rec, indent=2,
-                                            ensure_ascii=False).encode("utf-8"),
-                            file_name=f"{os.path.splitext(pdf_up.name)[0]}_kmds.json",
-                            mime="application/json",
-                        )
-                        with st.expander("Preview record"):
-                            st.json(rec)
+                            st.success("Edits applied. Click the download button above.")
+                        except Exception as e:
+                            st.error(f"apply_text_edits failed: {e}")
                 except Exception as e:
-                    st.error(f"KMDS extraction failed: {e}")
+                    st.error(f"kmds_editor failed: {e}")
 
-    with st.expander("Backend module status"):
+        st.divider()
+
+        # --- Backend module status (developer diagnostic) ---
+        st.markdown("#### Backend module status")
         for m in ("vlm_verifier", "kmds_parallel", "kmds_editor",
                   "kmds_vocab"):
             try:
