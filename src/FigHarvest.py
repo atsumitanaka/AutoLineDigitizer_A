@@ -4997,14 +4997,33 @@ def _ai_kmds_extraction_section(ss):
         if _fetch_btn and oa.get("url_for_pdf"):
             with st.spinner(f"ダウンロード中: {oa['url_for_pdf'][:60]}…"):
                 _pdf_bytes, _pdf_fname, _pdf_err = _download_pdf_bytes(
-                    oa["url_for_pdf"])
+                    oa["url_for_pdf"],
+                    referer=oa.get("landing_url") or "",
+                )
             if _pdf_err:
                 st.error(f"❌ {_pdf_err}")
-                if oa.get("landing_url"):
+                # Fallback: if we got blocked on the direct PDF URL and
+                # Unpaywall also gave us a landing_url, try that — some
+                # publishers (ScienceDirect) only serve the PDF via a
+                # redirect from the article page.
+                _landing = oa.get("landing_url")
+                if _landing and _landing != oa.get("url_for_pdf"):
+                    st.info("landing URL 経由を試します…")
+                    with st.spinner(f"再試行: {_landing[:60]}…"):
+                        _pdf_bytes, _pdf_fname, _pdf_err2 = (
+                            _download_pdf_bytes(_landing))
+                    if _pdf_err2:
+                        st.error(f"❌ 再試行も失敗: {_pdf_err2}")
+                        st.markdown(
+                            f"🔗 手動 DL (ブラウザで開く): [{_landing}]({_landing})"
+                        )
+                    else:
+                        _pdf_err = ""  # recovered
+                elif _landing:
                     st.markdown(
-                        f"手動 DL: [{oa['landing_url']}]({oa['landing_url']})"
+                        f"🔗 手動 DL (ブラウザで開く): [{_landing}]({_landing})"
                     )
-            else:
+            if not _pdf_err and _pdf_bytes:
                 ss["paper_wpda_pdf_bytes"] = _pdf_bytes
                 ss["paper_wpda_pdf_name"] = _pdf_fname
                 pdf_bytes_ai = _pdf_bytes

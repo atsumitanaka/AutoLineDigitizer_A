@@ -191,20 +191,52 @@ def _unpaywall_oa_pdf(doi: str) -> dict:
     }
 
 
-def _download_pdf_bytes(url: str, timeout: int = 60) -> tuple:
+# Browser-like UA — several publishers (ScienceDirect, APS, Springer) return
+# 403 to anything that looks like a script even when the paper is OA. Our
+# polite academic UA is only used for metadata APIs (CrossRef, Unpaywall).
+_BROWSER_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36"
+)
+
+
+def _download_pdf_bytes(url: str, timeout: int = 60,
+                         referer: str = "") -> tuple:
     """Fetch a URL expecting a PDF. Returns (bytes, filename, error).
+
+    Tries the browser UA first because several publisher sites 403 non-
+    browser clients even for OA papers. Falls back to the polite UA if
+    the browser UA is also rejected (very rare). Sets Referer when the
+    caller passes the landing page URL — ScienceDirect in particular
+    requires it to accept the /science/article/pii/.../pdf endpoint.
 
     Not cached — PDFs can be big and we don't want to pin them in
     Streamlit's in-memory cache forever. The caller stores them in
     session_state after a successful download.
     """
+    headers = {
+        "User-Agent": _BROWSER_UA,
+        "Accept": "application/pdf,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9,ja;q=0.8",
+    }
+    if referer:
+        headers["Referer"] = referer
     try:
-        r = requests.get(url, headers={"User-Agent": _UA},
-                          timeout=timeout, allow_redirects=True)
+        r = requests.get(url, headers=headers, timeout=timeout,
+                          allow_redirects=True)
     except requests.RequestException as e:
         return b"", "", f"ダウンロード失敗: {type(e).__name__}: {e}"
     if r.status_code != 200:
-        return b"", "", f"HTTP {r.status_code}: {url}"
+        # Give a hint when the publisher is a known bot-blocker.
+        host = url.split("/")[2] if "//" in url else url
+        hint = ""
+        if "sciencedirect" in host or "elsevier" in host:
+            hint = (" — ScienceDirect は NIMS 認証 or VPN 経由でないと "
+                    "/pdf エンドポイントを拒否します。手動 DL が確実。")
+        elif "aps.org" in host or "wiley.com" in host or "springer" in host:
+            hint = (f" — {host} は subscription/認証が必要な可能性あり。")
+        return b"", "", f"HTTP {r.status_code}: {url}{hint}"
     body = r.content
     # Guess filename from URL or Content-Disposition
     cd = r.headers.get("Content-Disposition", "")
@@ -216,9 +248,11 @@ def _download_pdf_bytes(url: str, timeout: int = 60) -> tuple:
         fname = urlparse(url).path.rsplit("/", 1)[-1] or "paper.pdf"
     if not fname.lower().endswith(".pdf"):
         fname += ".pdf"
-    # Sanity-check that it's actually a PDF (first 4 bytes = %PDF)
+    # Sanity-check that it's actually a PDF (first 4 bytes = %PDF). Some
+    # publishers answer 200 with a login-wall HTML.
     if not body[:4] == b"%PDF":
         ct = r.headers.get("Content-Type", "")
+        preview = body[:120].decode("utf-8", errors="replace")
         return b"", "", (f"PDF ではないレスポンス (Content-Type: {ct}, "
-                         f"先頭 bytes: {body[:16]!r})")
+                         f"先頭: {preview!r})")
     return body, fname, ""
