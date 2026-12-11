@@ -4921,7 +4921,10 @@ def _json_dumps_bytes(obj):
 
 # DOI / CrossRef license helpers live in license_utils so Streamlit sub-pages
 # (e.g. the Scopus filter page) can share the same classification + cache.
-from license_utils import _extract_doi_from_text, _crossref_license, OA_FREE_STATUSES  # noqa: F401
+from license_utils import (  # noqa: F401
+    _extract_doi_from_text, _crossref_license, OA_FREE_STATUSES,
+    _unpaywall_oa_pdf, _download_pdf_bytes,
+)
 
 
 def _ai_kmds_extraction_section(ss):
@@ -4956,14 +4959,70 @@ def _ai_kmds_extraction_section(ss):
         ss["paper_wpda_pdf_name"] = _pdf_up.name
         pdf_bytes_ai = _pdf_up.getvalue()
         pdf_name_ai = _pdf_up.name
+
+    # ── 🔎 Unpaywall で OA 版 PDF を自動取得 ──
+    # DOI がある時点で Unpaywall に一度問い合わせておき、OA PDF URL が
+    # 見つかれば「取得」ボタンを出す。Closed access は何もできないので
+    # publisher landing へのリンクに留める。
+    _doi_for_auto = (ss.get("_kmds_doi_override")
+                      or _extract_doi_from_text(pdf_name_ai) or "").strip()
+    if _doi_for_auto and not pdf_bytes_ai:
+        oa = _unpaywall_oa_pdf(_doi_for_auto)
+        _dl_c1, _dl_c2 = st.columns([1, 2])
+        with _dl_c1:
+            _fetch_btn = st.button(
+                "⬇ PDF を自動取得 (Unpaywall)",
+                disabled=not oa.get("url_for_pdf"),
+                use_container_width=True,
+                help=("OA 版が見つかった場合、publisher / repository から "
+                      "PDF を直接ダウンロード。"
+                      if oa.get("url_for_pdf")
+                      else f"Unpaywall: {oa.get('reason')} — 自動取得不可"),
+            )
+        with _dl_c2:
+            if oa.get("url_for_pdf"):
+                st.caption(
+                    f"🟢 OA source: **{oa.get('host_type') or '?'}** / "
+                    f"version: `{oa.get('version') or '?'}` / "
+                    f"license: `{oa.get('license') or '?'}`"
+                )
+            elif oa.get("landing_url"):
+                st.caption(
+                    f"🔗 landing page: {oa.get('landing_url')} "
+                    "(手動 DL してください)"
+                )
+            else:
+                st.caption(f"⚪ {oa.get('reason', 'Unpaywall に情報無し')}")
+
+        if _fetch_btn and oa.get("url_for_pdf"):
+            with st.spinner(f"ダウンロード中: {oa['url_for_pdf'][:60]}…"):
+                _pdf_bytes, _pdf_fname, _pdf_err = _download_pdf_bytes(
+                    oa["url_for_pdf"])
+            if _pdf_err:
+                st.error(f"❌ {_pdf_err}")
+                if oa.get("landing_url"):
+                    st.markdown(
+                        f"手動 DL: [{oa['landing_url']}]({oa['landing_url']})"
+                    )
+            else:
+                ss["paper_wpda_pdf_bytes"] = _pdf_bytes
+                ss["paper_wpda_pdf_name"] = _pdf_fname
+                pdf_bytes_ai = _pdf_bytes
+                pdf_name_ai = _pdf_fname
+                st.success(
+                    f"✅ 取得完了: `{_pdf_fname}` "
+                    f"({len(_pdf_bytes):,} bytes)"
+                )
+                st.rerun()
+
     if pdf_bytes_ai:
         st.caption(
             f"📄 現在の PDF: `{pdf_name_ai}` ({len(pdf_bytes_ai):,} bytes)"
         )
     else:
-        st.info("↑ PDF をアップロードしてください "
-                "(Scopus Filter の DOI プリセットを使う場合も PDF 自体は "
-                "各出版社サイトから別途ダウンロード要)")
+        st.info("↑ PDF をアップロードしてください。または上の「⬇ PDF を自動取得」"
+                "ボタン (OA 論文のみ)。クローズアクセス論文は NIMS 内から "
+                "出版社サイトにアクセスして別途ダウンロードが必要です。")
 
     # ── CrossRef license 確認 ────────────────────────────
     # CrossRef で license を自動判定し、OA 以外には明示同意を強制。

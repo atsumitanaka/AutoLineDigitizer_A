@@ -137,3 +137,88 @@ def _crossref_license(doi: str) -> dict:
 # Compatibility alias: the app.py version returned "oa_free" for both CC BY
 # and CC0; expose a status set here that callers can map themselves.
 OA_FREE_STATUSES = frozenset({"cc_by", "cc0"})
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _unpaywall_oa_pdf(doi: str) -> dict:
+    """Return the best Unpaywall OA location for `doi`.
+
+    Shape: {"url_for_pdf", "landing_url", "license", "version",
+             "host_type", "is_oa", "reason"}.
+    All keys always present; values may be None when Unpaywall has nothing.
+    Cached 24h per DOI.
+    """
+    if not doi or not doi.strip():
+        return {"url_for_pdf": None, "landing_url": None,
+                "license": None, "version": None, "host_type": None,
+                "is_oa": False, "reason": "DOI 未指定"}
+    doi = doi.strip()
+    try:
+        r = requests.get(
+            f"https://api.unpaywall.org/v2/{doi}",
+            params={"email": "atsumitanaka@nims.go.jp"},
+            headers={"User-Agent": _UA},
+            timeout=10,
+        )
+    except requests.RequestException as e:
+        return {"url_for_pdf": None, "landing_url": None,
+                "license": None, "version": None, "host_type": None,
+                "is_oa": False,
+                "reason": f"Unpaywall 接続失敗: {type(e).__name__}"}
+    if r.status_code == 404:
+        return {"url_for_pdf": None, "landing_url": None,
+                "license": None, "version": None, "host_type": None,
+                "is_oa": False, "reason": "Unpaywall に DOI 無し"}
+    if r.status_code != 200:
+        return {"url_for_pdf": None, "landing_url": None,
+                "license": None, "version": None, "host_type": None,
+                "is_oa": False,
+                "reason": f"Unpaywall HTTP {r.status_code}"}
+    data = r.json() or {}
+    if not data.get("is_oa"):
+        return {"url_for_pdf": None, "landing_url": None,
+                "license": None, "version": None, "host_type": None,
+                "is_oa": False, "reason": "OA でない"}
+    best = data.get("best_oa_location") or {}
+    return {
+        "url_for_pdf": best.get("url_for_pdf"),
+        "landing_url": best.get("url"),
+        "license": best.get("license"),
+        "version": best.get("version"),  # 'publishedVersion', 'acceptedVersion', ...
+        "host_type": best.get("host_type"),  # 'publisher', 'repository'
+        "is_oa": True,
+        "reason": "OK",
+    }
+
+
+def _download_pdf_bytes(url: str, timeout: int = 60) -> tuple:
+    """Fetch a URL expecting a PDF. Returns (bytes, filename, error).
+
+    Not cached — PDFs can be big and we don't want to pin them in
+    Streamlit's in-memory cache forever. The caller stores them in
+    session_state after a successful download.
+    """
+    try:
+        r = requests.get(url, headers={"User-Agent": _UA},
+                          timeout=timeout, allow_redirects=True)
+    except requests.RequestException as e:
+        return b"", "", f"ダウンロード失敗: {type(e).__name__}: {e}"
+    if r.status_code != 200:
+        return b"", "", f"HTTP {r.status_code}: {url}"
+    body = r.content
+    # Guess filename from URL or Content-Disposition
+    cd = r.headers.get("Content-Disposition", "")
+    fname = ""
+    if "filename=" in cd:
+        fname = cd.split("filename=", 1)[1].strip('"; ').strip()
+    if not fname:
+        from urllib.parse import urlparse
+        fname = urlparse(url).path.rsplit("/", 1)[-1] or "paper.pdf"
+    if not fname.lower().endswith(".pdf"):
+        fname += ".pdf"
+    # Sanity-check that it's actually a PDF (first 4 bytes = %PDF)
+    if not body[:4] == b"%PDF":
+        ct = r.headers.get("Content-Type", "")
+        return b"", "", (f"PDF ではないレスポンス (Content-Type: {ct}, "
+                         f"先頭 bytes: {body[:16]!r})")
+    return body, fname, ""
