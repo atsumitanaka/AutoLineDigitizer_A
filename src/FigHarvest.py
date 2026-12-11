@@ -874,6 +874,17 @@ def _render_ai_sidebar():
     st.session_state["_ai_key"] = api_key
     st.session_state["_ai_model"] = model
 
+    # Visible feedback so the user can tell whether the key is actually
+    # wired up (text_input hides the value under password mask, so
+    # without this there's no way to tell "did my paste land?").
+    if api_key:
+        _src = ("セッション入力" if st.session_state.get(
+            f"sb_{'claude' if provider == 'Claude' else 'gemini'}_key")
+                else "環境変数")
+        st.sidebar.caption(f"🟢 {provider} キー: 設定済 ({_src})")
+    else:
+        st.sidebar.caption(f"⚪ {provider} キー: 未設定 — 抽出ボタン無効")
+
 
 def _render_sidebar():
     """Render sidebar settings shared across all tabs; return a config dict."""
