@@ -5665,4 +5665,27 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Multi-page navigation (overrides auto-discovery of pages/).
+    # Lets us control the sidebar order explicitly — Scopus Filter sits
+    # above FigHarvest per the design — and skip the emoji icons that
+    # the filename-based auto-discovery would otherwise show.
+    #
+    # The two Page objects are also stashed in st.session_state so
+    # sub-pages can do `st.switch_page(st.session_state["_nav_harvest"])`
+    # — the file-path form of switch_page doesn't work when the target
+    # page is defined from a callable (as FigHarvest/main is here).
+    _scopus_page = st.Page(
+        "pages/Scopus_Filter.py",
+        title="Scopus Filter",
+        url_path="scopus-filter",
+    )
+    _harvest_page = st.Page(
+        main,
+        title="FigHarvest",
+        default=True,
+        url_path="figharvest",
+    )
+    st.session_state["_nav_scopus"] = _scopus_page
+    st.session_state["_nav_harvest"] = _harvest_page
+    _pg = st.navigation([_scopus_page, _harvest_page])
+    _pg.run()

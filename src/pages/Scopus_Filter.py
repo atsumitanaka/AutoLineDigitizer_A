@@ -418,10 +418,15 @@ with _hv_col:
             f"✅ {len(queue)} 論文を FigHarvest キューに追加しました。"
             "  左サイドバーで **FigHarvest** ページに切り替えてください。"
         )
-        try:
-            st.switch_page("FigHarvest.py")
-        except Exception:
-            # Older Streamlit or page-path resolution failed — fall back
-            # to a nudge; the user can click the sidebar entry manually.
-            st.info("自動でページ遷移できませんでした。"
-                    "左サイドバーで **FigHarvest** を選んでください。")
+        # The FigHarvest page is a callable in the st.navigation() setup,
+        # so switch_page needs the Page object (stashed in session_state by
+        # the entry script), not a file path.
+        _hv_page = st.session_state.get("_nav_harvest")
+        if _hv_page is not None:
+            try:
+                st.switch_page(_hv_page)
+            except Exception:
+                st.info("自動でページ遷移できませんでした。"
+                        "左サイドバーで **FigHarvest** を選んでください。")
+        else:
+            st.info("左サイドバーで **FigHarvest** を選んでください。")
