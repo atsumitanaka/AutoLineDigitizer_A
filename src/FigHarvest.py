@@ -4942,44 +4942,99 @@ def _ai_kmds_extraction_section(ss):
     provider = ss.get("_ai_provider", "Gemini")
     api_key = ss.get("_ai_key", "")
     model = ss.get("_ai_model", "")
-    st.caption(
-        f"現在の設定: **{provider}** / `{model or '(未選択)'}`  "
-        "— 変更はサイドバーの **🤖 AI 自動抽出** セクションから"
-    )
-    # PDF uploader. Shared between tabs via session_state so uploading
-    # here also feeds the Paper → wpd-auto flow, and vice versa.
-    _pdf_up = st.file_uploader(
-        "📄 論文 PDF をアップロード",
-        type=["pdf"], key="_kmds_pdf_up_ai",
-        help="Paper → wpd-auto タブでアップロード済なら自動で読込。"
-             "ここで差し替えると両タブに反映。",
-    )
-    if _pdf_up is not None:
-        ss["paper_wpda_pdf_bytes"] = _pdf_up.getvalue()
-        ss["paper_wpda_pdf_name"] = _pdf_up.name
-        pdf_bytes_ai = _pdf_up.getvalue()
-        pdf_name_ai = _pdf_up.name
 
-    # ── 🔎 Unpaywall で OA 版 PDF を自動取得 ──
-    # DOI がある時点で Unpaywall に一度問い合わせておき、OA PDF URL が
-    # 見つかれば「取得」ボタンを出す。Closed access は何もできないので
-    # publisher landing へのリンクに留める。
-    _doi_for_auto = (ss.get("_kmds_doi_override")
-                      or _extract_doi_from_text(pdf_name_ai) or "").strip()
-    if _doi_for_auto and not pdf_bytes_ai:
-        oa = _unpaywall_oa_pdf(_doi_for_auto)
-        _dl_c1, _dl_c2 = st.columns([1, 2])
-        with _dl_c1:
+    # ===================================================================
+    # Step 1 (左) : DOI → ライセンス確認
+    # Step 2 (右) : PDF 取得 (自動 or 手動アップロード)
+    # Step 3 (下) : 設定確認 → 🚀 抽出開始
+    # ===================================================================
+
+    step1_col, step2_col = st.columns(2, gap="large")
+
+    # ─── Step 1: DOI + License ──────────────────────────────
+    with step1_col:
+        st.markdown("### 1️⃣ DOI とライセンス")
+        _doi_guess = _extract_doi_from_text(pdf_name_ai)
+        doi_input = st.text_input(
+            "DOI",
+            value=ss.get("_kmds_doi_override", _doi_guess),
+            key="_kmds_doi_override",
+            placeholder="10.1038/s41467-026-69799-x",
+            help=f"ファイル名から推定: `{_doi_guess or '(推定できず)'}`。"
+                 "違えば書き換えてください。",
+        )
+        license_info = _crossref_license(doi_input) if doi_input else {
+            "status": "unknown", "reason": "DOI 未指定"}
+        _status = license_info["status"]
+        _reason = license_info.get("reason", "")
+        _lurl = license_info.get("license_url")
+        _pub = license_info.get("publisher", "")
+        _title = (license_info.get("title") or "")[:80]
+
+        if _status in OA_FREE_STATUSES:
+            st.success(
+                f"✅ **{_reason}** — Open Access、抽出可\n\n"
+                + (f"出版社: {_pub}\n\n" if _pub else "")
+                + (f"タイトル: _{_title}..._" if _title else "")
+            )
+            consent = True
+        elif _status in ("oa_other", "oa_restricted",
+                          "elsevier_tdm", "closed", "unknown", "error"):
+            _color_fn = (st.warning if _status in (
+                "oa_other", "oa_restricted", "elsevier_tdm", "unknown")
+                         else st.error)
+            _icon = "⚠️" if _status != "closed" else "🚫"
+            _color_fn(
+                f"{_icon} **{_reason}**\n\n"
+                + (f"出版社: {_pub}\n\n" if _pub else "")
+                + (f"タイトル: _{_title}..._\n\n" if _title else "")
+                + "商用 LLM への送信前に、研究室 / 出版社契約 / TDM 権限で "
+                  "問題ないか**ご自身で確認**してください。"
+            )
+            consent = st.checkbox(
+                "上記ライセンス条件を確認した上で、自己責任で商用 LLM API に "
+                "送信することに同意します",
+                key=f"_kmds_license_consent_{doi_input or 'nodoi'}",
+                value=False,
+            )
+        else:
+            consent = False
+        if _lurl:
+            st.caption(f"License URL: {_lurl}")
+
+    # ─── Step 2: PDF 取得 ───────────────────────────────────
+    with step2_col:
+        st.markdown("### 2️⃣ 論文 PDF")
+
+        _doi_for_auto = (doi_input or _extract_doi_from_text(pdf_name_ai)
+                          or "").strip()
+
+        # Shared file uploader (session_state links it to Paper → wpd-auto)
+        _pdf_up = st.file_uploader(
+            "📄 手動アップロード",
+            type=["pdf"], key="_kmds_pdf_up_ai",
+            help="Paper → wpd-auto タブでアップロード済なら自動で読込。"
+                 "ここで差し替えると両タブに反映。",
+        )
+        if _pdf_up is not None:
+            ss["paper_wpda_pdf_bytes"] = _pdf_up.getvalue()
+            ss["paper_wpda_pdf_name"] = _pdf_up.name
+            pdf_bytes_ai = _pdf_up.getvalue()
+            pdf_name_ai = _pdf_up.name
+
+        # Unpaywall OA auto-download (only shown if DOI is known)
+        if _doi_for_auto:
+            oa = _unpaywall_oa_pdf(_doi_for_auto)
+            st.markdown("**または自動取得 (OA 論文のみ):**")
             _fetch_btn = st.button(
-                "⬇ PDF を自動取得 (Unpaywall)",
-                disabled=not oa.get("url_for_pdf"),
+                "⬇ Unpaywall から取得",
+                disabled=not oa.get("url_for_pdf") or bool(pdf_bytes_ai),
                 use_container_width=True,
                 help=("OA 版が見つかった場合、publisher / repository から "
                       "PDF を直接ダウンロード。"
                       if oa.get("url_for_pdf")
                       else f"Unpaywall: {oa.get('reason')} — 自動取得不可"),
             )
-        with _dl_c2:
             if oa.get("url_for_pdf"):
                 st.caption(
                     f"🟢 OA source: **{oa.get('host_type') or '?'}** / "
@@ -4988,127 +5043,83 @@ def _ai_kmds_extraction_section(ss):
                 )
             elif oa.get("landing_url"):
                 st.caption(
-                    f"🔗 landing page: {oa.get('landing_url')} "
-                    "(手動 DL してください)"
+                    f"🔗 [landing page]({oa.get('landing_url')}) (手動 DL 要)"
                 )
             else:
                 st.caption(f"⚪ {oa.get('reason', 'Unpaywall に情報無し')}")
 
-        if _fetch_btn and oa.get("url_for_pdf"):
-            with st.spinner(f"ダウンロード中: {oa['url_for_pdf'][:60]}…"):
-                _pdf_bytes, _pdf_fname, _pdf_err = _download_pdf_bytes(
-                    oa["url_for_pdf"],
-                    referer=oa.get("landing_url") or "",
-                )
-            if _pdf_err:
-                st.error(f"❌ {_pdf_err}")
-                # Fallback: if we got blocked on the direct PDF URL and
-                # Unpaywall also gave us a landing_url, try that — some
-                # publishers (ScienceDirect) only serve the PDF via a
-                # redirect from the article page.
-                _landing = oa.get("landing_url")
-                if _landing and _landing != oa.get("url_for_pdf"):
-                    st.info("landing URL 経由を試します…")
-                    with st.spinner(f"再試行: {_landing[:60]}…"):
-                        _pdf_bytes, _pdf_fname, _pdf_err2 = (
-                            _download_pdf_bytes(_landing))
-                    if _pdf_err2:
-                        st.error(f"❌ 再試行も失敗: {_pdf_err2}")
-                        st.markdown(
-                            f"🔗 手動 DL (ブラウザで開く): [{_landing}]({_landing})"
-                        )
-                    else:
-                        _pdf_err = ""  # recovered
-                elif _landing:
-                    st.markdown(
-                        f"🔗 手動 DL (ブラウザで開く): [{_landing}]({_landing})"
+            if _fetch_btn and oa.get("url_for_pdf"):
+                with st.spinner(f"DL 中…"):
+                    _pdf_bytes, _pdf_fname, _pdf_err = _download_pdf_bytes(
+                        oa["url_for_pdf"],
+                        referer=oa.get("landing_url") or "",
                     )
-            if not _pdf_err and _pdf_bytes:
-                ss["paper_wpda_pdf_bytes"] = _pdf_bytes
-                ss["paper_wpda_pdf_name"] = _pdf_fname
-                pdf_bytes_ai = _pdf_bytes
-                pdf_name_ai = _pdf_fname
-                st.success(
-                    f"✅ 取得完了: `{_pdf_fname}` "
-                    f"({len(_pdf_bytes):,} bytes)"
-                )
-                st.rerun()
+                if _pdf_err:
+                    st.error(f"❌ {_pdf_err}")
+                    _landing = oa.get("landing_url")
+                    if _landing and _landing != oa.get("url_for_pdf"):
+                        st.info("landing URL 経由を試します…")
+                        with st.spinner("再試行…"):
+                            _pdf_bytes, _pdf_fname, _pdf_err2 = (
+                                _download_pdf_bytes(_landing))
+                        if _pdf_err2:
+                            st.error(f"❌ 再試行も失敗: {_pdf_err2}")
+                            st.markdown(
+                                f"🔗 手動 DL: [{_landing}]({_landing})")
+                        else:
+                            _pdf_err = ""
+                    elif _landing:
+                        st.markdown(
+                            f"🔗 手動 DL: [{_landing}]({_landing})")
+                if not _pdf_err and _pdf_bytes:
+                    ss["paper_wpda_pdf_bytes"] = _pdf_bytes
+                    ss["paper_wpda_pdf_name"] = _pdf_fname
+                    pdf_bytes_ai = _pdf_bytes
+                    pdf_name_ai = _pdf_fname
+                    st.success(
+                        f"✅ 取得完了: `{_pdf_fname}` "
+                        f"({len(_pdf_bytes):,} bytes)"
+                    )
+                    st.rerun()
+        else:
+            st.caption("💡 Step 1 で DOI を入れると Unpaywall 自動取得が使えます。")
 
-    if pdf_bytes_ai:
+        # Current PDF status
+        if pdf_bytes_ai:
+            st.success(
+                f"📄 **PDF 準備完了**  \n"
+                f"`{pdf_name_ai}` ({len(pdf_bytes_ai):,} bytes)"
+            )
+        else:
+            st.warning("📄 PDF 未読込")
+
+    # ─── Step 3: 抽出実行 ──────────────────────────────────
+    st.divider()
+    st.markdown("### 3️⃣ 抽出実行")
+    _s3a, _s3b = st.columns([2, 1])
+    with _s3a:
         st.caption(
-            f"📄 現在の PDF: `{pdf_name_ai}` ({len(pdf_bytes_ai):,} bytes)"
+            f"プロバイダ: **{provider}** / モデル: `{model or '(未選択)'}`  "
+            "— サイドバーで変更可"
         )
-    else:
-        st.info("↑ PDF をアップロードしてください。または上の「⬇ PDF を自動取得」"
-                "ボタン (OA 論文のみ)。クローズアクセス論文は NIMS 内から "
-                "出版社サイトにアクセスして別途ダウンロードが必要です。")
-
-    # ── CrossRef license 確認 ────────────────────────────
-    # CrossRef で license を自動判定し、OA 以外には明示同意を強制。
-    # DOI はファイル名から抽出 (10.xxx_xxx 形式の正規化) + 手動上書き可。
-    st.markdown("#### 📜 ライセンス確認 (CrossRef)")
-    st.caption(
-        "商用 LLM API に送る前に CrossRef で論文のライセンスを確認します。"
-        "OA 以外 / 不明の場合は明示同意なしに抽出できません。"
-    )
-    _doi_guess = _extract_doi_from_text(pdf_name_ai)
-    doi_input = st.text_input(
-        "DOI",
-        value=ss.get("_kmds_doi_override", _doi_guess),
-        key="_kmds_doi_override",
-        placeholder="10.1038/s41467-026-69799-x",
-        help=f"ファイル名から推定: `{_doi_guess or '(推定できず)'}`。"
-             "違えば書き換えてください。空欄だと unknown 扱い。",
-    )
-    license_info = _crossref_license(doi_input) if doi_input else {
-        "status": "unknown", "reason": "DOI 未指定"}
-    _status = license_info["status"]
-    _reason = license_info.get("reason", "")
-    _lurl = license_info.get("license_url")
-    _pub = license_info.get("publisher", "")
-    _title = (license_info.get("title") or "")[:80]
-
-    if _status in OA_FREE_STATUSES:
-        st.success(
-            f"✅ **{_reason}** — Open Access、抽出可。"
-            + (f"\n\n   出版社: {_pub}" if _pub else "")
-            + (f"\n   タイトル: _{_title}..._" if _title else "")
-            + (f"\n   License URL: {_lurl}" if _lurl else "")
+        # Pre-flight checklist
+        _checks = []
+        _checks.append(("API キー", bool(api_key)))
+        _checks.append(("モデル", bool(model)))
+        _checks.append(("PDF", bool(pdf_bytes_ai)))
+        _checks.append(("ライセンス同意", bool(consent)))
+        _ok_cnt = sum(1 for _, ok in _checks if ok)
+        _summary = " ".join(
+            f"{'✅' if ok else '⬜'} {lab}" for lab, ok in _checks
         )
-        consent = True
-    elif _status in ("oa_other", "oa_restricted",
-                      "elsevier_tdm", "closed", "unknown", "error"):
-        _color_fn = (st.warning if _status in ("oa_other", "oa_restricted",
-                                                "elsevier_tdm", "unknown")
-                     else st.error)
-        _icon = "⚠️" if _status != "closed" else "🚫"
-        _color_fn(
-            f"{_icon} **{_reason}**  \n"
-            + (f"出版社: {_pub}  \n" if _pub else "")
-            + (f"License URL: {_lurl}  \n" if _lurl else "")
-            + (f"タイトル: _{_title}..._  \n" if _title else "")
-            + "商用 LLM への送信前に、ご自身の研究室 / 出版社契約 / "
-              "TDM 権限で問題ないか**ご自身で確認**してください。"
+        st.caption(f"準備状況 ({_ok_cnt}/{len(_checks)}): {_summary}")
+    with _s3b:
+        btn_disabled = not (api_key and pdf_bytes_ai and model and consent)
+        _run_btn = st.button(
+            f"🚀 {provider} で抽出開始", key="paper_ai_run",
+            type="primary", use_container_width=True, disabled=btn_disabled,
         )
-        consent = st.checkbox(
-            "上記ライセンス条件を確認した上で、自己責任でこの PDF を "
-            "商用 LLM API に送信することに同意します",
-            key=f"_kmds_license_consent_{doi_input or 'nodoi'}",
-            value=False,
-        )
-    else:
-        consent = False
-
-    btn_disabled = not (api_key and pdf_bytes_ai and model and consent)
-    if not consent and pdf_bytes_ai and api_key and model:
-        st.caption(
-            "↑ ライセンス同意にチェックを入れると抽出ボタンが有効になります。"
-        )
-
-    if st.button(
-        f"🚀 {provider} で抽出開始", key="paper_ai_run",
-        type="primary", use_container_width=True, disabled=btn_disabled,
-    ):
+    if _run_btn:
         try:
             import base64 as _b64g
             import requests as _rq
