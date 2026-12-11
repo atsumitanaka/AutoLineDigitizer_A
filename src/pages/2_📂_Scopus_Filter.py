@@ -391,7 +391,7 @@ with _hv_col:
     _hv_disabled = ("DOI" not in filtered.columns
                     or filtered["DOI"].notna().sum() == 0)
     if st.button(
-        f":material/local_florist: この {len(filtered)} 論文を Harvest に送る",
+        f":material/local_florist: この {len(filtered)} 論文を FigHarvest に送る",
         type="primary",
         use_container_width=True,
         disabled=_hv_disabled,
@@ -415,13 +415,13 @@ with _hv_col:
             })
         st.session_state["_harvest_queue"] = queue
         st.success(
-            f"✅ {len(queue)} 論文を Harvest キューに追加しました。"
-            "  左サイドバーで **Harvest** ページに切り替えてください。"
+            f"✅ {len(queue)} 論文を FigHarvest キューに追加しました。"
+            "  左サイドバーで **FigHarvest** ページに切り替えてください。"
         )
         try:
-            st.switch_page("Harvest.py")
+            st.switch_page("FigHarvest.py")
         except Exception:
             # Older Streamlit or page-path resolution failed — fall back
             # to a nudge; the user can click the sidebar entry manually.
             st.info("自動でページ遷移できませんでした。"
-                    "左サイドバーで **Harvest** を選んでください。")
+                    "左サイドバーで **FigHarvest** を選んでください。")
