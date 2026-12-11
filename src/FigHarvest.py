@@ -4943,9 +4943,27 @@ def _ai_kmds_extraction_section(ss):
         f"現在の設定: **{provider}** / `{model or '(未選択)'}`  "
         "— 変更はサイドバーの **🤖 AI 自動抽出** セクションから"
     )
-    if not pdf_bytes_ai:
-        st.info("↓ 下で PDF をアップロード (または Paper → wpd-auto タブで "
-                "アップ済なら自動で読込)")
+    # PDF uploader. Shared between tabs via session_state so uploading
+    # here also feeds the Paper → wpd-auto flow, and vice versa.
+    _pdf_up = st.file_uploader(
+        "📄 論文 PDF をアップロード",
+        type=["pdf"], key="_kmds_pdf_up_ai",
+        help="Paper → wpd-auto タブでアップロード済なら自動で読込。"
+             "ここで差し替えると両タブに反映。",
+    )
+    if _pdf_up is not None:
+        ss["paper_wpda_pdf_bytes"] = _pdf_up.getvalue()
+        ss["paper_wpda_pdf_name"] = _pdf_up.name
+        pdf_bytes_ai = _pdf_up.getvalue()
+        pdf_name_ai = _pdf_up.name
+    if pdf_bytes_ai:
+        st.caption(
+            f"📄 現在の PDF: `{pdf_name_ai}` ({len(pdf_bytes_ai):,} bytes)"
+        )
+    else:
+        st.info("↑ PDF をアップロードしてください "
+                "(Scopus Filter の DOI プリセットを使う場合も PDF 自体は "
+                "各出版社サイトから別途ダウンロード要)")
 
     # ── CrossRef license 確認 ────────────────────────────
     # CrossRef で license を自動判定し、OA 以外には明示同意を強制。
