@@ -222,18 +222,129 @@ categories = st.pills(
 )
 filtered = df[df["category"].isin(categories)] if categories else df.iloc[0:0]
 
+# ── CrossRef license filter ─────────────────────────────────────────
+# Pull each row's DOI through license_utils._crossref_license (24h cached)
+# so the user can restrict the display to Open Access papers — the common
+# case is "CC BY 4.0 only" for downstream use in a commercial LLM pipeline.
+st.divider()
+st.subheader(":material/verified: ライセンスでさらに絞る")
+st.caption(
+    "CrossRef API で各論文のライセンスを取得し、Open Access / CC BY 4.0 "
+    "等で絞り込みます。初回は 1 論文あたり約 0.3 秒かかります "
+    "(その後は 24 時間キャッシュ)。"
+)
+
+if "DOI" not in filtered.columns:
+    st.info("Scopus CSV に **DOI** 列がありません。CrossRef 問い合わせはスキップ。")
+else:
+    _lic_col1, _lic_col2 = st.columns([1, 3])
+    with _lic_col1:
+        _fetch_lic = st.button(
+            ":material/download: ライセンス情報取得",
+            type="primary",
+            use_container_width=True,
+            help="フィルタ済みの全論文 (DOI 持ち) について CrossRef を問い合わせます。",
+        )
+    with _lic_col2:
+        st.caption(
+            f"対象: **{filtered['DOI'].notna().sum()}** 論文 "
+            f"(フィルタ後, DOI 無しは除外)"
+        )
+
+    if _fetch_lic:
+        # Lazy import so the page loads fast when the user doesn't click.
+        import sys, os
+        sys.path.insert(0, os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))))
+        from license_utils import _crossref_license as _lic_fn
+        dois = [d for d in filtered["DOI"].astype(str).tolist() if d and d != "nan"]
+        prog = st.progress(0.0, text=f"CrossRef 問い合わせ中 (0/{len(dois)})…")
+        results = {}
+        for i, d in enumerate(dois, 1):
+            results[d] = _lic_fn(d.strip())
+            prog.progress(i / len(dois),
+                           text=f"CrossRef 問い合わせ中 ({i}/{len(dois)})…")
+        prog.empty()
+        st.session_state["_scopus_license_results"] = results
+        st.success(f"✅ {len(results)} 論文のライセンス情報を取得")
+
+    _lic_results = st.session_state.get("_scopus_license_results", {})
+    if _lic_results:
+        # Tag each row with its license status / human-readable reason.
+        def _lic_status(doi):
+            info = _lic_results.get(str(doi).strip() if doi else "")
+            return info["status"] if info else None
+
+        def _lic_reason(doi):
+            info = _lic_results.get(str(doi).strip() if doi else "")
+            return info.get("reason", "") if info else ""
+
+        def _lic_version(doi):
+            info = _lic_results.get(str(doi).strip() if doi else "")
+            return (info.get("license_version") or "") if info else ""
+
+        filtered = filtered.copy()
+        filtered["license_status"] = filtered["DOI"].apply(_lic_status)
+        filtered["license"] = filtered["DOI"].apply(_lic_reason)
+        filtered["license_ver"] = filtered["DOI"].apply(_lic_version)
+
+        # Summary metrics
+        _lic_counts = filtered["license_status"].value_counts(dropna=False).to_dict()
+        lm1, lm2, lm3, lm4, lm5, lm6 = st.columns(6)
+        lm1.metric("CC BY", int(_lic_counts.get("cc_by", 0)))
+        lm2.metric("CC0", int(_lic_counts.get("cc0", 0)))
+        lm3.metric("CC BY-NC*", int(_lic_counts.get("oa_restricted", 0)))
+        lm4.metric("CC BY-SA/ND", int(_lic_counts.get("oa_other", 0)))
+        lm5.metric("Elsevier TDM", int(_lic_counts.get("elsevier_tdm", 0)))
+        lm6.metric("Closed/他", int(_lic_counts.get("closed", 0))
+                   + int(_lic_counts.get("unknown", 0))
+                   + int(_lic_counts.get("error", 0))
+                   + int(_lic_counts.get(None, 0)))
+
+        _lic_opts = st.pills(
+            "License を絞る",
+            ["CC BY (any)", "CC BY 4.0 のみ", "CC0 / Public Domain",
+             "CC BY-SA/ND", "CC BY-NC*", "Elsevier TDM", "closed/unknown"],
+            selection_mode="multi",
+            default=["CC BY (any)", "CC0 / Public Domain"],
+        )
+        if _lic_opts:
+            _mask = pd.Series(False, index=filtered.index)
+            if "CC BY (any)" in _lic_opts:
+                _mask |= (filtered["license_status"] == "cc_by")
+            if "CC BY 4.0 のみ" in _lic_opts:
+                _mask |= ((filtered["license_status"] == "cc_by")
+                           & (filtered["license_ver"] == "4.0"))
+            if "CC0 / Public Domain" in _lic_opts:
+                _mask |= (filtered["license_status"] == "cc0")
+            if "CC BY-SA/ND" in _lic_opts:
+                _mask |= (filtered["license_status"] == "oa_other")
+            if "CC BY-NC*" in _lic_opts:
+                _mask |= (filtered["license_status"] == "oa_restricted")
+            if "Elsevier TDM" in _lic_opts:
+                _mask |= (filtered["license_status"] == "elsevier_tdm")
+            if "closed/unknown" in _lic_opts:
+                _mask |= filtered["license_status"].isin(
+                    ["closed", "unknown", "error"]) | filtered["license_status"].isna()
+            filtered = filtered[_mask]
+        else:
+            filtered = filtered.iloc[0:0]
+
 st.write(f"Showing **{len(filtered)}** of **{total}** papers")
 
 preferred_order = [
-    "category", "comp_hits", "exp_hits", "comp_matched",
+    "category", "license", "license_ver", "comp_hits", "exp_hits", "comp_matched",
     "Title", "Year", "Source title", "Authors", "DOI", "Abstract",
     "Author Keywords", "Index Keywords",
 ]
 ordered_cols = [c for c in preferred_order if c in filtered.columns]
-ordered_cols += [c for c in filtered.columns if c not in ordered_cols]
+ordered_cols += [c for c in filtered.columns if c not in ordered_cols
+                  and c != "license_status"]  # internal, don't display
 
 column_config: dict[str, object] = {
     "category": st.column_config.TextColumn("category", width="small"),
+    "license": st.column_config.TextColumn("license", width="small"),
+    "license_ver": st.column_config.TextColumn("ver", width="small"),
     "comp_hits": st.column_config.NumberColumn("comp", width="small"),
     "exp_hits": st.column_config.NumberColumn("exp", width="small"),
     "comp_matched": st.column_config.TextColumn("matched patterns", width="medium"),

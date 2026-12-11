@@ -4919,122 +4919,9 @@ def _json_dumps_bytes(obj):
     return _j.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
 
 
-def _extract_doi_from_text(s: str) -> str:
-    """Pull the first DOI-looking token out of a filename / arbitrary string.
-
-    Tolerates the common publisher conventions where '/' in the DOI becomes
-    '_' or '-' in the saved filename (e.g. '10.1038_s41467-026-69799-x.pdf',
-    '10.3390_nano14040384.pdf', 'd5cp00673b.pdf' → no 10. prefix → returns "").
-    Returns "" when no DOI shape is found; the caller can fall back to the
-    user's manual entry.
-    """
-    if not s:
-        return ""
-    import re as _re_d
-    base = s.rsplit(".", 1)[0] if "." in s else s
-    # DOI: 10.<registrant>/<suffix>. Suffix may legitimately contain '.', '-',
-    # '_', '(', ')' etc. We match greedy up to the first space.
-    m = _re_d.search(r"10\.\d{4,9}[/_][^\s/]+", base)
-    if not m:
-        return ""
-    raw = m.group(0)
-    # In filenames, the first '_' after the registrant is almost always what
-    # was originally a '/'. Reverse that.
-    if "/" not in raw:
-        reg, _, rest = raw.partition("_")
-        if rest:
-            raw = f"{reg}/{rest}"
-    return raw
-
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def _crossref_license(doi: str) -> dict:
-    """Resolve a DOI → license info via CrossRef's public /works endpoint.
-
-    Returns a dict with:
-      status: "oa_free"        — CC BY / CC0 / Public Domain, safe to extract
-              "oa_restricted"  — CC BY-NC / NC-SA / NC-ND, restrictions apply
-              "oa_other"       — CC BY-SA / BY-ND, OA but not fully permissive
-              "elsevier_tdm"   — Elsevier TDM license, publisher-specific terms
-              "closed"         — license URL points to a closed / commercial terms page
-              "unknown"        — CrossRef returned no license entries
-              "error"          — HTTP / network problem
-      license_url:  the chosen license's URL (or None)
-      content_version: "vor" / "am" / "tdm" when CrossRef reports it
-      publisher, title: from CrossRef metadata when available
-      raw_licenses: full list of license entries CrossRef returned
-      reason:       short human-readable note (always set)
-
-    Cached for 24 h per DOI so re-running the UI doesn't hit CrossRef every
-    rerender. CrossRef asks for a mailto: in the UA for polite usage.
-    """
-    import requests as _rq_lic
-    if not doi or not doi.strip():
-        return {"status": "unknown", "reason": "DOI 未指定"}
-    doi = doi.strip()
-    ua = "FigHarvest/0.1 (+https://github.com/starrydata/FigHarvest; mailto:atsumitanaka@nims.go.jp)"
-    try:
-        r = _rq_lic.get(f"https://api.crossref.org/works/{doi}",
-                         headers={"User-Agent": ua}, timeout=10)
-    except _rq_lic.RequestException as e:
-        return {"status": "error",
-                "reason": f"CrossRef 接続失敗: {type(e).__name__}"}
-    if r.status_code == 404:
-        return {"status": "unknown", "reason": "CrossRef に DOI 無し"}
-    if r.status_code != 200:
-        return {"status": "error",
-                "reason": f"CrossRef HTTP {r.status_code}"}
-    msg = (r.json() or {}).get("message", {})
-    licenses = msg.get("license") or []
-    publisher = msg.get("publisher") or ""
-    title = (msg.get("title") or [""])[0]
-    base = {
-        "license_url": None, "content_version": None,
-        "publisher": publisher, "title": title,
-        "raw_licenses": licenses,
-    }
-    if not licenses:
-        return {**base, "status": "unknown",
-                "reason": "CrossRef に license 情報が無い"}
-
-    def _score(url: str) -> int:
-        """Lower is more permissive — picks CC BY over CC BY-NC-ND etc."""
-        u = url.lower()
-        if "publicdomain" in u or "/by/" in u or "/zero/" in u:
-            return 0
-        if "/by-sa" in u or "/by-nd" in u:
-            return 1
-        if "/by-nc" in u:
-            return 2
-        if "tdmrep-license" in u or "elsevier.com" in u:
-            return 3
-        return 4
-
-    chosen = min(licenses, key=lambda lic: _score(lic.get("URL", "")))
-    chosen_url = chosen.get("URL", "") or ""
-    base["license_url"] = chosen_url
-    base["content_version"] = chosen.get("content-version")
-    u = chosen_url.lower()
-    if "creativecommons.org/publicdomain" in u or "/zero/" in u:
-        return {**base, "status": "oa_free", "reason": "Public Domain / CC0"}
-    if "creativecommons.org/licenses/by/" in u:
-        return {**base, "status": "oa_free", "reason": "CC BY"}
-    if "/by-sa" in u:
-        return {**base, "status": "oa_other", "reason": "CC BY-SA (share-alike)"}
-    if "/by-nd" in u:
-        return {**base, "status": "oa_other", "reason": "CC BY-ND (no derivatives)"}
-    if "creativecommons.org/licenses/by-nc" in u:
-        return {**base, "status": "oa_restricted",
-                "reason": "CC BY-NC (非商用のみ)"}
-    if "tdmrep-license" in u or "elsevier.com" in u:
-        return {**base, "status": "elsevier_tdm",
-                "reason": "Elsevier TDM license (publisher 独自)"}
-    if ("springer.com" in u or "wiley.com" in u
-            or "aps.org" in u or "acs.org" in u or "aip.org" in u):
-        return {**base, "status": "closed",
-                "reason": f"商用出版社の terms URL: {chosen_url}"}
-    return {**base, "status": "unknown",
-            "reason": f"license URL が未分類: {chosen_url}"}
+# DOI / CrossRef license helpers live in license_utils so Streamlit sub-pages
+# (e.g. the Scopus filter page) can share the same classification + cache.
+from license_utils import _extract_doi_from_text, _crossref_license, OA_FREE_STATUSES  # noqa: F401
 
 
 def _ai_kmds_extraction_section(ss):
@@ -5085,7 +4972,7 @@ def _ai_kmds_extraction_section(ss):
     _pub = license_info.get("publisher", "")
     _title = (license_info.get("title") or "")[:80]
 
-    if _status == "oa_free":
+    if _status in OA_FREE_STATUSES:
         st.success(
             f"✅ **{_reason}** — Open Access、抽出可。"
             + (f"\n\n   出版社: {_pub}" if _pub else "")
