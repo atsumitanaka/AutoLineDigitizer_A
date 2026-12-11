@@ -5413,6 +5413,56 @@ def vlm_kmds_tab():
                 st.write(f"❌ `{m}`: {e}")
 
 
+def _render_scopus_harvest_queue():
+    """If the Scopus Filter page has pushed a batch here via
+    st.session_state["_harvest_queue"], show it at the top of the main
+    page so the curator can walk through the DOIs one by one. Clicking
+    "この論文で抽出" pre-fills the Claude + KMDS DOI field and nudges
+    the user to upload the matching PDF."""
+    queue = st.session_state.get("_harvest_queue") or []
+    if not queue:
+        return
+    with st.expander(
+        f"📂 Scopus から送られた {len(queue)} 論文 (CC BY フィルタ済み)",
+        expanded=True,
+    ):
+        st.caption(
+            "Scopus Filter タブで送った論文リストです。各行の "
+            "「この論文で抽出」を押すと **✨ Claude + KMDS** タブの DOI 欄に "
+            "自動セットされます。PDF は Paper → wpd-auto タブでアップロード "
+            "してください (Scopus CSV に PDF は含まれていないため)。"
+        )
+        for i, p in enumerate(queue):
+            c1, c2, c3 = st.columns([5, 1, 1])
+            with c1:
+                st.markdown(
+                    f"**{p.get('title') or '(無題)'}**  \n"
+                    f"<small>`{p.get('doi')}` · "
+                    f"{p.get('source') or '?'} · {p.get('year') or '?'} · "
+                    f"{p.get('category') or '?'} · "
+                    f"{p.get('license') or '?'}</small>",
+                    unsafe_allow_html=True,
+                )
+            with c2:
+                if st.button("この論文で抽出", key=f"_hvq_pick_{i}"):
+                    st.session_state["_kmds_doi_override"] = p["doi"]
+                    st.toast(
+                        f"DOI `{p['doi']}` を Claude + KMDS タブに "
+                        "プリセットしました。PDF をアップロードしてください。",
+                        icon="✅",
+                    )
+            with c3:
+                if st.button("キューから削除", key=f"_hvq_drop_{i}"):
+                    st.session_state["_harvest_queue"] = [
+                        q for j, q in enumerate(queue) if j != i
+                    ]
+                    st.rerun()
+        if st.button("🗑 キュー全削除", key="_hvq_clear_all"):
+            del st.session_state["_harvest_queue"]
+            st.rerun()
+    st.divider()
+
+
 def main():
     # Full-width layout + zero horizontal scroll. Streamlit's default
     # .block-container has a max-width of ~46rem even with layout="wide"
@@ -5532,6 +5582,8 @@ def main():
 
     config = _render_sidebar()
     infer_module, chartdete_module = _load_models(config)
+
+    _render_scopus_harvest_queue()
 
     (tab_vlm, tab_paper, tab_browser, tab_pdf) = st.tabs([
         "✨ Claude + KMDS",

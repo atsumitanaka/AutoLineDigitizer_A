@@ -28,4 +28,4 @@ Write-Host "▶ FigHarvest 起動中… http://${Address}:${Port}/"
 Write-Host "  停止: Ctrl+C"
 Write-Host ""
 
-& $StreamlitExe run src/app.py --server.port $Port --server.address $Address
+& $StreamlitExe run src/Harvest.py --server.port $Port --server.address $Address

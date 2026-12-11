@@ -161,7 +161,7 @@ LineFormer / ChartDete の ML モデル重みは任意です。wpd-auto が
 ```bash
 conda activate LineFormer
 cd ~/Documents/FigHarvest
-streamlit run src/app.py --server.port 8502 --server.address 127.0.0.1
+streamlit run src/Harvest.py --server.port 8502 --server.address 127.0.0.1
 ```
 
 ### 初回起動時にすること
@@ -232,11 +232,11 @@ already deployed at <https://starry-digitizer.vercel.app/>.
 ```bash
 conda activate LineFormer
 cd ~/Documents/FigHarvest
-streamlit run src/app.py --server.port 8502 --server.address 127.0.0.1
+streamlit run src/Harvest.py --server.port 8502 --server.address 127.0.0.1
 ```
 
 Open <http://localhost:8502/> in the browser. Streamlit's auto-reload
-means edits to `src/app.py` take effect on the next click — no restart.
+means edits to `src/Harvest.py` take effect on the next click — no restart.
 
 **Why `--server.address 127.0.0.1`?** Streamlit defaults to `0.0.0.0`
 (bind on all interfaces), which exposes the app to everyone on the same

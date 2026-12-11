@@ -370,12 +370,58 @@ st.dataframe(
     column_config=column_config,
 )
 
+_dl_col, _hv_col = st.columns(2)
+
 csv_bytes = filtered.to_csv(index=False).encode("utf-8-sig")
-st.download_button(
-    ":material/download: Download filtered CSV",
-    data=csv_bytes,
-    file_name="scopus_classified.csv",
-    mime="text/csv",
-    use_container_width=True,
-    type="primary",
-)
+with _dl_col:
+    st.download_button(
+        ":material/download: Download filtered CSV",
+        data=csv_bytes,
+        file_name="scopus_classified.csv",
+        mime="text/csv",
+        use_container_width=True,
+    )
+
+# ── Send filtered list to FigHarvest main page ────────────────────
+# Stores the current filtered rows in st.session_state so the main
+# Harvest page can show "Scopus から N 論文" queue and the curator can
+# process them one by one (uploading the PDF themselves, since Scopus
+# doesn't include full-text).
+with _hv_col:
+    _hv_disabled = ("DOI" not in filtered.columns
+                    or filtered["DOI"].notna().sum() == 0)
+    if st.button(
+        f":material/local_florist: この {len(filtered)} 論文を Harvest に送る",
+        type="primary",
+        use_container_width=True,
+        disabled=_hv_disabled,
+        help="フィルタ後の論文リストを Harvest メインページのキューに追加。"
+             "各論文は Claude + KMDS タブで DOI プリセット状態になり、"
+             "PDF をアップロードするだけで抽出開始できます。",
+    ):
+        queue = []
+        for _, row in filtered.iterrows():
+            _doi = str(row.get("DOI", "") or "").strip()
+            if not _doi or _doi.lower() == "nan":
+                continue
+            queue.append({
+                "doi": _doi,
+                "title": str(row.get("Title", "") or "")[:200],
+                "year": row.get("Year"),
+                "source": str(row.get("Source title", "") or "")[:100],
+                "category": str(row.get("category", "") or ""),
+                "license": str(row.get("license", "") or ""),
+                "license_status": str(row.get("license_status", "") or ""),
+            })
+        st.session_state["_harvest_queue"] = queue
+        st.success(
+            f"✅ {len(queue)} 論文を Harvest キューに追加しました。"
+            "  左サイドバーで **Harvest** ページに切り替えてください。"
+        )
+        try:
+            st.switch_page("Harvest.py")
+        except Exception:
+            # Older Streamlit or page-path resolution failed — fall back
+            # to a nudge; the user can click the sidebar entry manually.
+            st.info("自動でページ遷移できませんでした。"
+                    "左サイドバーで **Harvest** を選んでください。")
