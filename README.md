@@ -174,9 +174,156 @@ streamlit run src/FigHarvest.py --server.port 8502 --server.address 127.0.0.1
    - Finder の「書類 → FigHarvest」で中身が確認できます
 2. **🤖 AI 自動抽出**: プロバイダ (Claude / Gemini) を選んで API キーを
    入力 — ブラウザセッションのみに保持、ディスクには書きません
-3. **🔗 wpd-auto バックエンド**: 通常は `NIMS production` のまま
+3. **🔗 wpd-auto バックエンド**: 下表から構成を選んで入力
+
+| 構成 | モード | iframe URL | API URL | 用途 |
+|---|---|---|---|---|
+| **A. 一番簡単** | `NIMS production` | (自動) | (自動) | NIMS 本番の wpd-auto をそのまま使う。Delete Selected Datasets 等 PR 機能は使えない |
+| **B. PR 機能あり (推奨)** | `Custom…` | `http://localhost:8080/wpd-auto/` | `http://localhost:8080/wpd-auto/` | 要: 後述の `dev_proxy.py` 起動 (もしくは launchd 登録)。ローカル dist 配信 + NIMS backend へ同一オリジンで中継 |
+| C. フル NIMS 直叩き (非推奨) | `Harvest UI + NIMS API` | localhost:8090 | NIMS | ブラウザから直接 NIMS API を叩くため **CORS で保存不可**。proxy なしだと "Saving on the server is off" が出る |
 
 これで Paper → wpd-auto タブに PDF をドロップすれば解析開始できます。
+
+### ローカル wpd-auto + NIMS バックエンド (reverse proxy)
+
+NIMS 本番の wpd-auto には未リリースの機能（Delete Selected Datasets の
+マルチ選択チェックボックスなど）を使いたい場合、ローカルの
+`wpd-auto-figharvest/frontend/dist` を使いつつデータは NIMS backend に
+保存する構成が必要です。ただしブラウザから NIMS backend を直接叩くと
+CORS でブロックされるので、**ローカルで reverse proxy を立てて同一
+オリジンに見せかけます**。
+
+**起動** (別ターミナルで):
+
+```bash
+cd ~/Documents/wpd-auto-figharvest
+python3 dev_proxy.py
+```
+
+- `http://localhost:8080/wpd-auto/` でローカル dist (チェックボックス
+  付き PR 版) を配信
+- `/wpd-auto/api/*` は `http://starryai.nims.go.jp/wpd-auto/api/*` に
+  透過転送 (`WPD_UPSTREAM` 環境変数で切替可)
+
+FigHarvest 側サイドバー:
+1. **モード** → `Custom…`
+2. **iframe URL**: `http://localhost:8080/wpd-auto/`
+3. **API URL**: `http://localhost:8080/wpd-auto/`
+
+### macOS: launchd で自動起動
+
+毎回ターミナルから 2 プロセス立ち上げるのが面倒な場合、launchd に登録
+して **ログイン時に裏で自動起動** できます。設定は 1 回だけ。
+
+**1. plist を作成** (`~/Library/LaunchAgents/jp.nims.figharvest.plist`
+と `jp.nims.wpdauto-proxy.plist`)
+
+FigHarvest 本体の plist:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>jp.nims.figharvest</string>
+    <key>WorkingDirectory</key>
+    <string>/Users/<YOUR_NAME>/Documents/AutoLineDigitizer_A</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/Caskroom/miniforge/base/envs/LineFormer/bin/streamlit</string>
+        <string>run</string>
+        <string>src/FigHarvest.py</string>
+        <string>--server.port</string><string>8502</string>
+        <string>--server.address</string><string>127.0.0.1</string>
+        <string>--server.headless</string><string>true</string>
+        <string>--browser.gatherUsageStats</string><string>false</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/Caskroom/miniforge/base/envs/LineFormer/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+        <!-- NIMS 内で動かすなら proxy 必須。launchd はシェル rc を読まない
+             ので HTTPS_PROXY 等を明示しないと Claude API への接続が
+             TCP reset される。CA bundle も NIMS TLS inspection 証明書を
+             明示指定。 -->
+        <key>HTTPS_PROXY</key>
+        <string>http://proxyout.nims.go.jp:8888</string>
+        <key>HTTP_PROXY</key>
+        <string>http://proxyout.nims.go.jp:8888</string>
+        <key>NO_PROXY</key>
+        <string>localhost,127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,144.213.0.0/16,.nims.go.jp</string>
+        <key>REQUESTS_CA_BUNDLE</key>
+        <string>/Users/<YOUR_NAME>/Documents/nims_combined_cacert.pem</string>
+        <key>SSL_CERT_FILE</key>
+        <string>/Users/<YOUR_NAME>/Documents/nims_combined_cacert.pem</string>
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardOutPath</key>
+    <string>/Users/<YOUR_NAME>/Library/Logs/figharvest.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/<YOUR_NAME>/Library/Logs/figharvest.err.log</string>
+</dict>
+</plist>
+```
+
+wpd-auto proxy の plist (上記と同形式で `Label`、`ProgramArguments`、
+`WorkingDirectory` を変える):
+
+```xml
+<key>Label</key><string>jp.nims.wpdauto-proxy</string>
+<key>WorkingDirectory</key>
+<string>/Users/<YOUR_NAME>/Documents/wpd-auto-figharvest</string>
+<key>ProgramArguments</key>
+<array>
+    <string>/opt/homebrew/Caskroom/miniforge/base/bin/python3</string>
+    <string>dev_proxy.py</string>
+</array>
+<key>EnvironmentVariables</key>
+<dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/Caskroom/miniforge/base/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+    <key>PORT</key><string>8080</string>
+</dict>
+```
+
+**2. 構文チェック + 登録**:
+
+```bash
+plutil -lint ~/Library/LaunchAgents/jp.nims.figharvest.plist
+plutil -lint ~/Library/LaunchAgents/jp.nims.wpdauto-proxy.plist
+launchctl load -w ~/Library/LaunchAgents/jp.nims.figharvest.plist
+launchctl load -w ~/Library/LaunchAgents/jp.nims.wpdauto-proxy.plist
+```
+
+**3. 動作確認**:
+
+```bash
+launchctl list | grep jp.nims
+# PID が入っていれば起動中
+curl -s -o /dev/null -w "FigHarvest : %{http_code}\n" http://localhost:8502/
+curl -s -o /dev/null -w "proxy front: %{http_code}\n" http://localhost:8080/wpd-auto/
+```
+
+両方 200 なら完了。あとは PC 再起動・ログアウト後も自動で立ち上がります。
+ブラウザで <http://localhost:8502/> を開くだけ。
+
+**運用コマンド**:
+
+```bash
+# ログ
+tail -f ~/Library/Logs/figharvest.err.log
+tail -f ~/Library/Logs/wpdauto-proxy.err.log
+
+# 一時停止 / 再開
+launchctl unload ~/Library/LaunchAgents/jp.nims.figharvest.plist
+launchctl load   ~/Library/LaunchAgents/jp.nims.figharvest.plist
+
+# plist 編集後の再起動
+launchctl kickstart -k gui/$(id -u)/jp.nims.figharvest
+```
 
 ### バージョンアップ
 
