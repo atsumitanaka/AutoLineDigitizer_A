@@ -63,6 +63,31 @@ CREATE TABLE IF NOT EXISTS curve_points (
     y                 DOUBLE,
     PRIMARY KEY (paper_doi, sample_local_id, fig, series_label, point_order)
 );
+
+-- Per-action audit log. Not tied to `papers` so that gated / blocked
+-- events (e.g. non-OA license refusal, failed Claude call) are still
+-- recorded even when no paper row ever gets written. Append-only from
+-- the app side; no DELETE / UPDATE call sites.
+CREATE TABLE IF NOT EXISTS extraction_log (
+    ts              TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    user            TEXT,
+    action          TEXT,       -- 'ai_extract_ok' | 'ai_extract_fail'
+                                -- | 'license_blocked' | 'db_ingest'
+                                -- | 'wpd_auto_create' | 'wpd_auto_pull'
+    doi             TEXT,
+    license_status  TEXT,       -- CrossRef status at time of action
+    provider        TEXT,       -- 'Claude' / 'Gemini' / NULL
+    model           TEXT,
+    pdf_name        TEXT,
+    pdf_hash        TEXT,       -- 16-char sha256 prefix
+    details         TEXT,       -- free-form JSON for anything else
+                                -- (elapsed_s, tokens, series_count, …)
+    client_user     TEXT        -- same as `user` today; reserved for
+                                -- when an upstream auth header (nginx
+                                -- basic auth / SSO) supplies a trusted
+                                -- identity different from the self-
+                                -- declared sidebar name
+);
 """
 
 
@@ -96,6 +121,44 @@ def connect(db_path: str | None = None):
     conn.execute(SCHEMA)
     _migrate(conn)
     return conn
+
+
+def log_action(db_path: str | None, *, user: str, action: str,
+               doi: str | None = None, license_status: str | None = None,
+               provider: str | None = None, model: str | None = None,
+               pdf_name: str | None = None, pdf_hash: str | None = None,
+               details: dict | None = None,
+               client_user: str | None = None) -> None:
+    """Append one row to extraction_log, best-effort.
+
+    Opens its own connection so callers that haven't opened a conn yet
+    (e.g. the license-blocked path, which runs before any DB touch)
+    can still log. Silently swallows errors — losing the audit trail
+    is preferable to crashing the UI mid-extraction. Callers that
+    already have a conn can pass the same db_path; duckdb's single-
+    writer file lock is fine for the sub-second open+insert+close.
+    """
+    import json as _json_log
+    try:
+        c = connect(db_path)
+        try:
+            c.execute(
+                "INSERT INTO extraction_log "
+                "(user, action, doi, license_status, provider, model, "
+                "pdf_name, pdf_hash, details, client_user) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    user, action, doi, license_status, provider, model,
+                    pdf_name, pdf_hash,
+                    _json_log.dumps(details or {}, ensure_ascii=False,
+                                     default=str),
+                    client_user or user,
+                ],
+            )
+        finally:
+            c.close()
+    except Exception:
+        pass
 
 
 def _as_str(v, limit: int | None = None):
