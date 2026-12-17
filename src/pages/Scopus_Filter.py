@@ -149,11 +149,16 @@ def _patterns_from_text(text: str) -> tuple[str, ...]:
     return tuple(line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#"))
 
 
-st.set_page_config(
-    page_title="Scopus category filter",
-    page_icon=":material/filter_alt:",
-    layout="wide",
-)
+# Guarded because this file runs both standalone (streamlit run Scopus_Filter.py)
+# and as a sub-page of FigHarvest.py, where set_page_config was already called.
+try:
+    st.set_page_config(
+        page_title="Scopus category filter",
+        page_icon=":material/filter_alt:",
+        layout="wide",
+    )
+except st.errors.StreamlitAPIException:
+    pass
 _init_state()
 
 st.title(":material/filter_alt: Scopus category filter")
@@ -324,9 +329,15 @@ else:
             if "closed/unknown" in _lic_opts:
                 _mask |= filtered["license_status"].isin(
                     ["closed", "unknown", "error"]) | filtered["license_status"].isna()
+            # Keep a snapshot of the rows the license pills kicked out so
+            # the arXiv lookup below can offer a preprint route for them
+            # (same work, different venue, Green OA copy).
+            _excluded = filtered[~_mask].copy()
             filtered = filtered[_mask]
         else:
+            _excluded = filtered.copy()
             filtered = filtered.iloc[0:0]
+        st.session_state["_scopus_license_excluded"] = _excluded
 
 st.write(f"Showing **{len(filtered)}** of **{total}** papers")
 
@@ -369,6 +380,158 @@ st.dataframe(
     hide_index=True,
     column_config=column_config,
 )
+
+# ── arXiv fallback for license-excluded papers ───────────────────────
+# Papers kicked out by the license pills (CC BY-NC*, closed, …) may
+# still have an openly licensed preprint on arXiv. This block searches
+# arXiv by title so the curator can grab the Green OA copy before giving
+# up on the paper. Only visible when there's something to look up.
+_excluded_df = st.session_state.get("_scopus_license_excluded")
+if _excluded_df is not None and len(_excluded_df) > 0 \
+        and "Title" in _excluded_df.columns:
+    st.divider()
+    st.subheader(
+        f":material/search: License で外れた {len(_excluded_df)} 論文を "
+        "arXiv で同タイトル検索"
+    )
+    st.caption(
+        "Closed / CC BY-NC* などで除外された論文も、著者が同じ原稿を "
+        "arXiv に Green OA として置いているケースが多いです。タイトルで "
+        "arXiv を検索し、プレプリントが見つかったものは PDF/abs リンクを "
+        "表示します (結果は 24h キャッシュ、arXiv terms に従い 1 件 3 秒 "
+        "のスロットルを入れています)。"
+    )
+
+    _ax_c1, _ax_c2, _ax_c3 = st.columns([1, 1, 3])
+    with _ax_c1:
+        _ax_max_n = st.number_input(
+            "最大検索件数",
+            min_value=1,
+            max_value=int(min(100, len(_excluded_df))),
+            value=int(min(20, len(_excluded_df))),
+            step=1,
+            key="_scopus_arxiv_max_n",
+            help="arXiv リクエスト回数の上限 (3 秒間隔で回すため N 件 ≒ 3N 秒)",
+        )
+    with _ax_c2:
+        _ax_min_score = st.slider(
+            "ヒット最低一致度",
+            min_value=0.0, max_value=1.0, value=0.5, step=0.05,
+            key="_scopus_arxiv_min_score",
+            help="Jaccard (タイトル単語集合) で絞込み。別論文の混入を抑える。",
+        )
+    with _ax_c3:
+        _ax_fetch = st.button(
+            ":material/download: arXiv タイトル検索を実行",
+            use_container_width=True,
+            type="secondary",
+        )
+
+    if _ax_fetch:
+        import sys, os, time
+        sys.path.insert(0, os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))))
+        from license_utils import _arxiv_search_by_title
+        _targets = _excluded_df.head(int(_ax_max_n)).copy()
+        _results = {}
+        prog = st.progress(0.0,
+                           text=f"arXiv 検索中 (0/{len(_targets)})…")
+        for i, (_, row) in enumerate(_targets.iterrows(), 1):
+            title = str(row.get("Title", "") or "").strip()
+            if not title:
+                continue
+            _results[title] = _arxiv_search_by_title(title)
+            prog.progress(i / len(_targets),
+                          text=f"arXiv 検索中 ({i}/{len(_targets)})…")
+            # arXiv terms: no more than ~1 req / 3s per client.
+            if i < len(_targets):
+                time.sleep(3.0)
+        prog.empty()
+        st.session_state["_scopus_arxiv_results"] = _results
+        st.success(f"✅ {len(_results)} タイトルの arXiv 検索完了")
+
+    _ax_results = st.session_state.get("_scopus_arxiv_results", {})
+    if _ax_results:
+        import pandas as _pdax
+        rows_ax = []
+        for title, info in _ax_results.items():
+            if (info or {}).get("status") != "found":
+                rows_ax.append({
+                    "Scopus Title": title[:120],
+                    "arXiv status": (info or {}).get("status", "error"),
+                    "arXiv title": "",
+                    "match": 0.0,
+                    "arxiv_id": "",
+                    "year": "",
+                    "abs": "",
+                    "pdf": "",
+                })
+                continue
+            best = None
+            for e in info.get("entries", []):
+                if (e.get("match_score") or 0.0) >= float(_ax_min_score):
+                    best = e
+                    break
+            if best is None:
+                rows_ax.append({
+                    "Scopus Title": title[:120],
+                    "arXiv status": "below_threshold",
+                    "arXiv title": info["entries"][0].get("title", "")[:120]
+                                  if info.get("entries") else "",
+                    "match": (info["entries"][0].get("match_score", 0.0)
+                              if info.get("entries") else 0.0),
+                    "arxiv_id": (info["entries"][0].get("arxiv_id", "")
+                                 if info.get("entries") else ""),
+                    "year": (info["entries"][0].get("year", "")
+                             if info.get("entries") else ""),
+                    "abs": (info["entries"][0].get("abs_url", "")
+                            if info.get("entries") else ""),
+                    "pdf": (info["entries"][0].get("pdf_url", "")
+                            if info.get("entries") else ""),
+                })
+                continue
+            rows_ax.append({
+                "Scopus Title": title[:120],
+                "arXiv status": "match",
+                "arXiv title": best.get("title", "")[:120],
+                "match": best.get("match_score", 0.0),
+                "arxiv_id": best.get("arxiv_id", ""),
+                "year": best.get("year", ""),
+                "abs": best.get("abs_url", ""),
+                "pdf": best.get("pdf_url", ""),
+            })
+        df_ax = _pdax.DataFrame(rows_ax)
+        n_match = int((df_ax["arXiv status"] == "match").sum())
+        m1, m2, m3 = st.columns(3)
+        m1.metric("マッチ", n_match)
+        m2.metric("閾値未満", int((df_ax["arXiv status"] == "below_threshold").sum()))
+        m3.metric("ヒット無し",
+                   int(df_ax["arXiv status"].isin(
+                       ["no_match", "error"]).sum()))
+        st.dataframe(
+            df_ax,
+            use_container_width=True,
+            height=min(500, 60 + 35 * len(df_ax)),
+            hide_index=True,
+            column_config={
+                "Scopus Title": st.column_config.TextColumn(
+                    "Scopus Title", width="large"),
+                "arXiv title": st.column_config.TextColumn(
+                    "arXiv title", width="large"),
+                "match": st.column_config.NumberColumn(
+                    "一致度", format="%.2f", width="small"),
+                "abs": st.column_config.LinkColumn(
+                    "abs", display_text="abs", width="small"),
+                "pdf": st.column_config.LinkColumn(
+                    "pdf", display_text="pdf", width="small"),
+            },
+        )
+        st.download_button(
+            ":material/download: arXiv ヒット CSV",
+            data=df_ax.to_csv(index=False).encode("utf-8-sig"),
+            file_name="scopus_arxiv_fallback.csv",
+            mime="text/csv",
+        )
 
 _dl_col, _hv_col = st.columns(2)
 

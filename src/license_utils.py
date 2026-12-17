@@ -191,6 +191,109 @@ def _unpaywall_oa_pdf(doi: str) -> dict:
     }
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def _arxiv_search_by_title(title: str, max_results: int = 3) -> dict:
+    """Search arXiv for a paper by title (OR-of-words query on `ti:`).
+
+    arXiv's export API returns Atom XML; we parse out the handful of fields
+    curators actually care about (arxiv id, title, abstract snippet, PDF
+    URL, authors, year, license category when present). Returns:
+
+      {"status": "found" | "no_match" | "error",
+       "entries": [{"arxiv_id", "title", "pdf_url", "abs_url",
+                     "authors", "year", "match_score", "summary"}],
+       "reason": short human-readable note}
+
+    Cached 24h per (title, max_results) so re-renders don't re-hit arXiv,
+    and the caller is expected to self-throttle to ~3 req/s per arXiv's
+    terms of use.
+    """
+    if not title or not str(title).strip():
+        return {"status": "error", "entries": [],
+                "reason": "title 未指定"}
+    import re as _re
+    import xml.etree.ElementTree as _ET
+    # arXiv's ti: field needs AND/OR between tokens; quote-strip punctuation
+    # that confuses the search parser (brackets, slashes, colons).
+    raw = str(title).strip()
+    clean = _re.sub(r"[^\w\-\s]+", " ", raw, flags=_re.UNICODE)
+    tokens = [t for t in clean.split() if len(t) > 2]
+    if not tokens:
+        return {"status": "error", "entries": [], "reason": "token なし"}
+    # Take first ~12 tokens to keep the URL short; title searches with the
+    # opening words usually suffice to find the preprint if one exists.
+    query = " AND ".join(f"ti:{t}" for t in tokens[:12])
+    try:
+        r = requests.get(
+            "http://export.arxiv.org/api/query",
+            params={"search_query": query, "start": 0,
+                    "max_results": max_results},
+            headers={"User-Agent": _UA},
+            timeout=15,
+        )
+    except requests.RequestException as e:
+        return {"status": "error", "entries": [],
+                "reason": f"arXiv 接続失敗: {type(e).__name__}"}
+    if r.status_code != 200:
+        return {"status": "error", "entries": [],
+                "reason": f"arXiv HTTP {r.status_code}"}
+    try:
+        root = _ET.fromstring(r.content)
+    except _ET.ParseError as e:
+        return {"status": "error", "entries": [],
+                "reason": f"arXiv XML パース失敗: {e}"}
+    ns = {"a": "http://www.w3.org/2005/Atom",
+          "arxiv": "http://arxiv.org/schemas/atom"}
+    entries = []
+    norm_target = _re.sub(r"\s+", " ", raw.lower()).strip()
+
+    def _title_similarity(cand: str) -> float:
+        """Jaccard on lowercase word sets — cheap but beats raw equality
+        for titles with minor punctuation / casing drift."""
+        a = set(_re.findall(r"\w+", (cand or "").lower()))
+        b = set(_re.findall(r"\w+", norm_target))
+        if not a or not b:
+            return 0.0
+        return len(a & b) / len(a | b)
+
+    for e in root.findall("a:entry", ns):
+        aid_full = (e.findtext("a:id", default="", namespaces=ns) or "").strip()
+        aid = aid_full.rsplit("/", 1)[-1] if "/" in aid_full else aid_full
+        ctitle = _re.sub(r"\s+", " ",
+                          (e.findtext("a:title", default="",
+                                       namespaces=ns) or "")).strip()
+        summary = _re.sub(r"\s+", " ",
+                           (e.findtext("a:summary", default="",
+                                        namespaces=ns) or "")).strip()
+        published = (e.findtext("a:published", default="",
+                                 namespaces=ns) or "")[:4]
+        authors = [a.findtext("a:name", default="", namespaces=ns)
+                   for a in e.findall("a:author", ns)]
+        pdf_url = ""
+        abs_url = aid_full or ""
+        for link in e.findall("a:link", ns):
+            if link.attrib.get("title") == "pdf":
+                pdf_url = link.attrib.get("href", "")
+            elif link.attrib.get("rel") == "alternate":
+                abs_url = link.attrib.get("href", abs_url)
+        entries.append({
+            "arxiv_id": aid,
+            "title": ctitle,
+            "pdf_url": pdf_url,
+            "abs_url": abs_url,
+            "authors": [a for a in authors if a],
+            "year": published,
+            "match_score": round(_title_similarity(ctitle), 3),
+            "summary": summary[:400],
+        })
+    entries.sort(key=lambda d: d.get("match_score", 0.0), reverse=True)
+    if not entries:
+        return {"status": "no_match", "entries": [],
+                "reason": "arXiv ヒット 0 件"}
+    return {"status": "found", "entries": entries,
+            "reason": f"{len(entries)} 件ヒット"}
+
+
 # Browser-like UA — several publishers (ScienceDirect, APS, Springer) return
 # 403 to anything that looks like a script even when the paper is OA. Our
 # polite academic UA is only used for metadata APIs (CrossRef, Unpaywall).
