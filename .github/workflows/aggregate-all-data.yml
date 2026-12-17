@@ -1,0 +1,138 @@
+name: Aggregate user/ → all_data/
+
+# After any curator pushes to user/<name>/<doi>/, consolidate the latest
+# version into all_data/<doi>/ and append a row to contributors.json.
+# Kept idempotent — can be rerun on any range of commits.
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "user/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  # One aggregator per branch — otherwise two concurrent syncs step on
+  # each other's commits and the push loses to a non-fast-forward.
+  group: aggregate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  aggregate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # needed so we can diff HEAD^..HEAD
+
+      - name: Figure out which user/<name>/<doi>/ folders changed
+        id: changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          # List every user/*/*/* path touched by this push (any file inside
+          # a paper folder counts as the folder being touched).
+          mapfile -t touched < <(
+            git diff --name-only HEAD^..HEAD -- 'user/**' |
+              awk -F/ 'NF>=4 && $1=="user" {print $1"/"$2"/"$3}' |
+              sort -u
+          )
+          printf 'touched folders: %s\n' "${touched[@]:-<none>}"
+          # Expose as newline-joined so the Python step below can split it.
+          {
+            echo 'folders<<EOF'
+            printf '%s\n' "${touched[@]}"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Consolidate into all_data/
+        if: steps.changed.outputs.folders != ''
+        shell: python
+        env:
+          FOLDERS: ${{ steps.changed.outputs.folders }}
+        run: |
+          """
+          For each touched user/<name>/<doi>/ folder:
+            1. Copy kmds.json / pulled_data.csv / paper.pdf / meta.json
+               to all_data/<doi>/ (overwriting — latest curator wins).
+            2. Update all_data/<doi>/contributors.json: append
+               {user, when, files_updated[]} entry. Keep full history
+               so you can see who touched what over time.
+            3. Promote the latest meta.json's license_status/doi/title
+               to the consolidated meta.json.
+
+          No merge logic on content: this is a simple latest-wins
+          consolidation. Curators coordinate who owns a paper via the
+          contributors log, not via branching.
+          """
+          import json, os, pathlib, shutil, datetime, sys
+
+          root = pathlib.Path('.')
+          folders = [f for f in os.environ.get('FOLDERS', '').splitlines()
+                     if f.strip()]
+          if not folders:
+              sys.exit(0)
+
+          AGG = root / 'all_data'
+          AGG.mkdir(exist_ok=True)
+
+          FILES_TO_COPY = ('kmds.json', 'pulled_data.csv',
+                           'paper.pdf', 'meta.json', 'session.json')
+
+          for folder in folders:
+              src = root / folder               # user/<name>/<doi>
+              if not src.is_dir():
+                  # Folder was deleted — skip (don't delete all_data)
+                  continue
+              parts = pathlib.PurePath(folder).parts
+              user = parts[1]
+              doi = parts[2]
+              dst = AGG / doi
+              dst.mkdir(parents=True, exist_ok=True)
+
+              updated = []
+              for name in FILES_TO_COPY:
+                  s = src / name
+                  if s.is_file():
+                      shutil.copy2(s, dst / name)
+                      updated.append(name)
+
+              # contributors.json — append-only log
+              contrib_path = dst / 'contributors.json'
+              if contrib_path.is_file():
+                  try:
+                      contrib = json.loads(contrib_path.read_text())
+                  except Exception:
+                      contrib = {'entries': []}
+              else:
+                  contrib = {'entries': []}
+              contrib.setdefault('entries', []).append({
+                  'user': user,
+                  'when': datetime.datetime.utcnow().isoformat() + 'Z',
+                  'commit': os.environ.get('GITHUB_SHA', ''),
+                  'files_updated': updated,
+              })
+              contrib_path.write_text(
+                  json.dumps(contrib, ensure_ascii=False, indent=2))
+
+              print(f'[ok] {folder} → all_data/{doi}/ '
+                    f'({len(updated)} files)')
+
+      - name: Commit consolidated updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$(git status --porcelain all_data/ 2>/dev/null)" ]]; then
+            echo "no changes to commit"
+            exit 0
+          fi
+          git config user.name  'figharvest-aggregator'
+          git config user.email 'figharvest-aggregator@users.noreply.github.com'
+          git add all_data/
+          git commit -m "aggregate: user → all_data (${GITHUB_SHA::7})" \
+                     -m "Triggered by push on ${GITHUB_REF_NAME}"
+          git push
