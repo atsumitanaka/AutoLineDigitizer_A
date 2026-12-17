@@ -136,6 +136,29 @@ Conventions used throughout:
   string `""` — not part of this public extraction).
 - Reference a sample by its `sample local id`.
 
+### Figure & graph naming — mirror the paper's own labels
+
+Use the paper's own numbering as the human-readable id/name so downstream 
+curation tables, pills and file names match what's printed on the page.
+
+- `figure local id` → `"Fig. <N>"` (e.g., `"Fig. 4"`, `"Fig. S2"` for 
+  supplementary). Keep the period after `Fig` for consistency with 
+  Elsevier / RSC / ACS style.
+- `figure name` → the first line of the caption up to the first period, 
+  or the paper's short title if the caption has none.
+- `graph local id` → `"fig<N>-<panel>"` lower-case when the figure is a 
+  multi-panel figure with letter labels (e.g., `"fig4-a"`, `"fig4-b"`, 
+  `"figS2-c"`). Single-panel figures use `"fig<N>"` with no suffix.
+- `graph name` → `"Fig. <N><panel>"` with a space after `Fig.` and no 
+  dash (e.g., `"Fig. 4a"`, `"Fig. 4b"`, `"Fig. S2c"`). For single-panel 
+  figures use just `"Fig. <N>"`.
+
+Example — a 9-panel figure (a–i) becomes 9 `graphs[]` entries, each with 
+`graph local id` like `fig4-a` / `fig4-b` / … / `fig4-i` and 
+`graph name` like `"Fig. 4a"` / `"Fig. 4b"` / …. Skip panels that are 
+not plots (schematic diagrams, band structures, TEM images) — only 
+include extractable chart panels.
+
 ### Per-graph legend marker mapping (sample_markers)
 
 Whenever a graph has a visible legend that lets you tell series apart, 
