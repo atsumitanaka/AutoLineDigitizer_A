@@ -774,6 +774,75 @@ def _render_user_sidebar():
         f"DB: `~/Documents/FigHarvest/{slug}.duckdb`"
     )
 
+    # ── Private GitHub mirror ────────────────────────────────────────
+    # Push the per-paper session_cache (KMDS JSON, pulled df, pids,
+    # labels, meta) into a private repo so the curator can reopen
+    # papers from any machine and keep an audit log via commit history.
+    # Repo + PAT live only in this browser session — never written to
+    # disk. Rolled back to an opt-in collapsed expander because team
+    # consolidation will happen on starryai (NIMS WS) once that
+    # migration lands — until then local session_cache is the source
+    # of truth and the GitHub mirror is just a personal convenience.
+    st.sidebar.divider()
+    with st.sidebar.expander(
+            "☁️ GitHub バックアップ (任意)", expanded=False):
+        st.caption(
+            "**将来は starryai (NIMS WS) にログ集約予定**。"
+            "それまでの個人的な保険として、自分の private repo に "
+            "ミラーしたい場合のみ使ってください。"
+        )
+        _gh_repo = st.text_input(
+            "repo (owner/name)",
+            value=st.session_state.get("_github_repo", ""),
+            key="_github_repo",
+            placeholder="atsumitanaka/figharvest-backup",
+            help="private repo を推奨。pushは "
+                 "`user/<session-user>/<doi>/...` 配下にのみ書き込みます。",
+        )
+        _gh_pat = st.text_input(
+            "Personal Access Token",
+            value=st.session_state.get("_github_pat", ""),
+            key="_github_pat",
+            type="password",
+            help="Scope: repo (private repo 書込)。ディスクには "
+                 "保存しません、このセッション内のみ。",
+        )
+        st.checkbox(
+            "自動バックアップを有効",
+            value=st.session_state.get("_github_sync_enabled", False),
+            key="_github_sync_enabled",
+            help="チェック時は KMDS 抽出・Pull・ラベル編集の "
+                 "各タイミングで差分 push。",
+        )
+        _gh_last = st.session_state.get("_github_last_sync") or {}
+        if _gh_last:
+            _st_last = _gh_last.get("status")
+            _icon = "✅" if _st_last == "ok" else ("⚠️" if _st_last == "partial"
+                                                    else "❌")
+            st.caption(
+                f"最終同期: {_icon} `{_gh_last.get('path','')}` "
+                f"({_gh_last.get('when','')[:19]})"
+            )
+        _gh_test = st.button(":material/check_circle: 接続テスト",
+                             key="_github_sync_test",
+                             use_container_width=True)
+        if _gh_test:
+            if not _gh_repo or not _gh_pat:
+                st.caption("⚠️ repo と PAT を入力してください。")
+            else:
+                import github_sync as _ghs
+                res = _ghs.test_access(_gh_repo.strip(),
+                                         _gh_pat.strip())
+                if res["status"] == "ok":
+                    _priv = res.get("private")
+                    _icon = "🔒" if _priv else "⚠️ 公開"
+                    st.caption(
+                        f"✅ 接続成功: `{res.get('full_name')}` "
+                        f"({_icon}, default `{res.get('default_branch')}`)"
+                    )
+                else:
+                    st.caption(f"❌ {res['reason']}")
+
 
 def _current_user() -> str:
     return st.session_state.get("_ald_user", "guest")
@@ -792,6 +861,273 @@ def _user_db_path() -> str:
     there; local personal use gets its own file in the same folder."""
     os.makedirs(ALD_DB_DIR, exist_ok=True)
     return os.path.join(ALD_DB_DIR, f"{_current_user()}.duckdb")
+
+
+# ── PDF-hash keyed session cache ──────────────────────────────────────
+# Streamlit's session_state is cleared on every reload / server restart
+# so without a cache every Fig label the curator types, every KMDS
+# extraction and every pull from wpd-auto is lost on reload. Persist the
+# safe-to-serialize chunks to ~/Documents/FigHarvest/session_cache so
+# re-uploading the same PDF restores "where we left off". The wpd-auto
+# server itself already holds the actual plot corrections keyed by the
+# project_ids we save here, so this cache is what reconnects FigHarvest
+# to that work.
+
+_SESSION_CACHE_KEYS = (
+    "paper_claudeproj_json_text",
+    "paper_ai_raw",
+    "paper_ai_provider_used",
+    "paper_ai_model_used",
+    "paper_ai_elapsed",
+    "paper_ai_stop_reason",
+    "paper_ai_output_tokens",
+    "paper_wpda_pids",
+    "paper_wpda_lbl_overrides",
+    "paper_wpda_fig_tag_map",
+    "paper_wpda_multi_sel",
+    "paper_wpda_series_overrides",
+    "paper_wpda_series_meta",
+    "paper_wpda_pdf_name",
+)
+
+
+def _session_cache_dir() -> str:
+    # Namespace by the sidebar user so each curator's cached pids
+    # (X-WPD-User scoped on NIMS backend) and manual labels can't bleed
+    # across accounts even when two people process the same PDF.
+    d = os.path.join(ALD_DB_DIR, "session_cache", _current_user())
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _pdf_hash(pdf_bytes: bytes) -> str:
+    """16-char sha256 prefix — short enough for a filename, long
+    enough to avoid collisions between papers in practice."""
+    if not pdf_bytes:
+        return ""
+    import hashlib as _hashlib
+    return _hashlib.sha256(pdf_bytes).hexdigest()[:16]
+
+
+def _session_cache_path(pdf_hash: str) -> str:
+    return os.path.join(_session_cache_dir(), f"{pdf_hash}.json")
+
+
+def _save_session_cache(ss, pdf_bytes: bytes) -> None:
+    """Write the FigHarvest-side state for this PDF to disk.
+
+    Silently drops keys that fail JSON encoding (DataFrames are handled
+    explicitly below; anything else that would raise is skipped rather
+    than crashing the UI mid-flow).
+    """
+    h = _pdf_hash(pdf_bytes)
+    if not h:
+        return
+    payload = {}
+    try:
+        import pandas as _pd_sc
+    except Exception:
+        _pd_sc = None
+    for k in _SESSION_CACHE_KEYS:
+        if k not in ss:
+            continue
+        v = ss[k]
+        if _pd_sc is not None and isinstance(v, _pd_sc.DataFrame):
+            v = v.to_dict(orient="list")
+        payload[k] = v
+    # Pulled df kept separately so load can reconstruct it as a frame.
+    if _pd_sc is not None:
+        df = ss.get("paper_wpda_pulled_df")
+        if isinstance(df, _pd_sc.DataFrame):
+            payload["paper_wpda_pulled_df"] = df.to_dict(orient="list")
+    try:
+        import json as _json_sc
+        with open(_session_cache_path(h), "w", encoding="utf-8") as f:
+            _json_sc.dump(payload, f, ensure_ascii=False, default=str)
+    except Exception:
+        pass
+
+    # Optional: mirror the same state into a private GitHub repo. Only
+    # runs when the curator enabled it + supplied repo + PAT in the
+    # sidebar. Failure is non-fatal — local cache is always primary.
+    _mirror_to_github(ss, pdf_bytes, h, payload)
+
+
+def _mirror_to_github(ss, pdf_bytes: bytes, pdf_hash: str,
+                      cache_payload: dict) -> None:
+    """Push per-paper files to the configured private GitHub repo.
+
+    File layout under `<user>/<doi_or_hash>/`:
+      kmds.json        — extracted KMDS as pretty JSON
+      pulled_data.csv  — wpd-auto pulled dataframe (CSV)
+      session.json     — labels, pids, multi_sel, fig_tag_map
+      meta.json        — doi, title, pdf_name, pdf_hash, last_updated
+    """
+    if not ss.get("_github_sync_enabled"):
+        return
+    repo = (ss.get("_github_repo") or "").strip()
+    pat = (ss.get("_github_pat") or "").strip()
+    if not repo or not pat:
+        return
+    try:
+        import github_sync as _ghs
+    except Exception:
+        return
+
+    import datetime as _dt_gh
+    import json as _json_gh
+
+    # Dig DOI + title out of the KMDS JSON so the GitHub folder name
+    # reads like "10.1016_j.jmst.2026.07.117" instead of a hex hash.
+    doi = None
+    title = None
+    kmds_raw = ss.get("paper_claudeproj_json_text") or ""
+    if kmds_raw.strip():
+        try:
+            kmds = _json_gh.loads(kmds_raw)
+            pub = (kmds.get("metadata") or {}).get("publication") or kmds
+            doi = (pub.get("DOI") or pub.get("doi")
+                   or kmds.get("DOI") or kmds.get("doi"))
+            title = (pub.get("title") or kmds.get("title"))
+            if isinstance(title, list) and title:
+                title = title[0]
+        except Exception:
+            pass
+
+    files: dict[str, bytes] = {}
+
+    # paper.pdf — only when the license allows redistribution. CC BY
+    # and CC0 are safe for private-repo storage; closed-access PDFs
+    # live only in local session_state and the curator's own machine.
+    # Publisher TOS forbids even "sharing with colleagues" for most
+    # closed papers, so skipping them is a hard requirement.
+    if doi and pdf_bytes:
+        try:
+            from license_utils import (_crossref_license,
+                                       OA_FREE_STATUSES)
+            _lic = _crossref_license(doi.strip())
+            if _lic.get("status") in OA_FREE_STATUSES:
+                files["paper.pdf"] = pdf_bytes
+        except Exception:
+            # CrossRef hiccup: fail closed (don't push the PDF).
+            pass
+
+    # kmds.json — pretty-printed so diffs are readable in GitHub UI.
+    if kmds_raw.strip():
+        try:
+            pretty = _json_gh.dumps(
+                _json_gh.loads(kmds_raw),
+                ensure_ascii=False, indent=2, sort_keys=False,
+            )
+            files["kmds.json"] = pretty.encode("utf-8")
+        except Exception:
+            # Fall back to raw text if parse fails.
+            files["kmds.json"] = kmds_raw.encode("utf-8")
+
+    # pulled_data.csv — CSV so it opens in Excel / GitHub previewer.
+    try:
+        import pandas as _pd_gh
+        df = ss.get("paper_wpda_pulled_df")
+        if isinstance(df, _pd_gh.DataFrame) and not df.empty:
+            files["pulled_data.csv"] = df.to_csv(
+                index=False, lineterminator="\n").encode("utf-8")
+    except Exception:
+        pass
+
+    # session.json — everything else from cache_payload except kmds
+    # and the DataFrame we already serialized specially.
+    _sess = {k: v for k, v in cache_payload.items()
+             if k not in ("paper_claudeproj_json_text",
+                           "paper_ai_raw",
+                           "paper_wpda_pulled_df")}
+    try:
+        files["session.json"] = _json_gh.dumps(
+            _sess, ensure_ascii=False, indent=2, default=str,
+        ).encode("utf-8")
+    except Exception:
+        pass
+
+    # meta.json — human-readable paper-level index.
+    _lic_status = None
+    if doi:
+        try:
+            from license_utils import _crossref_license
+            _lic_status = _crossref_license(doi.strip()).get("status")
+        except Exception:
+            pass
+    meta = {
+        "doi": doi,
+        "title": title,
+        "pdf_name": ss.get("paper_wpda_pdf_name"),
+        "pdf_hash": pdf_hash,
+        "pdf_included": "paper.pdf" in files,
+        "license_status": _lic_status,
+        "last_updated": _dt_gh.datetime.utcnow().isoformat() + "Z",
+        "user": _current_user(),
+    }
+    try:
+        files["meta.json"] = _json_gh.dumps(
+            meta, ensure_ascii=False, indent=2,
+        ).encode("utf-8")
+    except Exception:
+        pass
+
+    if not files:
+        return
+    try:
+        res = _ghs.sync_paper(repo=repo, pat=pat, user=_current_user(),
+                              doi=doi, pdf_hash=pdf_hash, files=files)
+        ss["_github_last_sync"] = {
+            "status": res.get("status"),
+            "when": _dt_gh.datetime.utcnow().isoformat() + "Z",
+            "path": res.get("path_prefix"),
+        }
+    except Exception:
+        # Never crash the UI because of a mirror failure.
+        pass
+
+
+def _load_session_cache(ss, pdf_bytes: bytes) -> bool:
+    """Rehydrate session_state from the on-disk cache for this PDF.
+
+    Returns True when at least one key was restored. JSON turns dict
+    int keys into strings so `paper_wpda_lbl_overrides` (keyed by
+    detected-figure index) is special-cased back to int keys.
+    """
+    h = _pdf_hash(pdf_bytes)
+    if not h:
+        return False
+    p = _session_cache_path(h)
+    if not os.path.isfile(p):
+        return False
+    try:
+        import json as _json_sc
+        with open(p, encoding="utf-8") as f:
+            payload = _json_sc.load(f)
+    except Exception:
+        return False
+    restored = False
+    for k, v in payload.items():
+        if k == "paper_wpda_pulled_df":
+            try:
+                import pandas as _pd_sc
+                ss[k] = _pd_sc.DataFrame.from_dict(v)
+                restored = True
+            except Exception:
+                pass
+        elif k == "paper_wpda_lbl_overrides":
+            try:
+                ss[k] = {
+                    (int(kk) if str(kk).lstrip("-").isdigit() else kk): vv
+                    for kk, vv in (v or {}).items()
+                }
+                restored = True
+            except Exception:
+                pass
+        else:
+            ss[k] = v
+            restored = True
+    return restored
 
 
 def _render_ai_sidebar():
@@ -871,7 +1207,10 @@ def _render_ai_sidebar():
         )
 
     st.session_state["_ai_provider"] = provider
-    st.session_state["_ai_key"] = api_key
+    # Strip so a trailing newline from paste doesn't trip Anthropic's
+    # x-api-key validation (returns 401 "invalid x-api-key" — the most
+    # common cause of a key that "looks right" but fails).
+    st.session_state["_ai_key"] = (api_key or "").strip()
     st.session_state["_ai_model"] = model
 
     # Visible feedback so the user can tell whether the key is actually
@@ -901,93 +1240,48 @@ def _render_sidebar():
     # the full NIMS backend for the actual digitize work.
     st.sidebar.header("🔗 wpd-auto バックエンド")
     _NIMS = "http://starryai.nims.go.jp/wpd-auto/"
-    _LOCAL = "http://localhost:8090/"
+    _LOCAL_PROXY = "http://localhost:8080/wpd-auto/"
+    # Mode set is kept minimal — most curators want "NIMS" for the stock
+    # backend, or "ローカル proxy" to get the dataset multi-select
+    # checkbox PR by pointing both URLs at dev_proxy. The old split
+    # modes (Harvest UI + NIMS API, Harvest local) + the raw Custom
+    # text inputs were only useful for Dev; moved behind a toggle so
+    # they're not a daily stumbling block.
     _WPD_MODES = {
-        "NIMS production (全部 NIMS)":
+        "NIMS production (本番、認証なしで誰でも使える)":
             (_NIMS, _NIMS),
-        "Harvest UI + NIMS API (推奨: UI 開発)":
-            (_LOCAL, _NIMS),
-        "Harvest local (全部ローカル — 要 backend)":
-            (_LOCAL, _LOCAL),
-        "Custom…": ("custom", "custom"),
+        "ローカル proxy (PR 機能あり、要 dev_proxy.py 起動)":
+            (_LOCAL_PROXY, _LOCAL_PROXY),
     }
     _mode = st.sidebar.selectbox(
         "モード",
         options=list(_WPD_MODES.keys()),
         index=0,
         key="_wpd_auto_mode",
-        help="iframe = 画面に出す wpd-auto、API = /api/v1 の呼び先。"
-             "Harvest local は `cd ~/Documents/wpd-auto-figharvest/frontend "
-             "&& python3 -m http.server 8090 -d dist` を前提。全部ローカル "
-             "は wpd-auto backend も自分で立てる必要があります。",
+        help="PR 機能 (Delete Selected Datasets 等) を使いたい場合は "
+             "ローカル proxy を選択。dev_proxy.py が未起動なら "
+             "iframe が空になります。",
     )
-    if _mode == "Custom…":
-        _iframe = st.sidebar.text_input(
-            "iframe URL",
-            value=st.session_state.get("_wpd_auto_iframe_custom", _LOCAL),
-            key="_wpd_auto_iframe_custom",
-        )
-        _api = st.sidebar.text_input(
-            "API URL (末尾 / は含む、/api/v1 は不要)",
-            value=st.session_state.get("_wpd_auto_api_custom", _NIMS),
-            key="_wpd_auto_api_custom",
-        )
-    else:
-        _iframe, _api = _WPD_MODES[_mode]
+    _iframe, _api = _WPD_MODES[_mode]
     st.session_state["_wpd_auto_iframe"] = _iframe
     st.session_state["_wpd_auto_api"] = _api
     st.sidebar.caption(
-        f"iframe: `{_iframe}`  \n"
-        f"API: `{_api}`"
+        f"iframe: `{_iframe}`"
     )
 
-    st.sidebar.divider()
-    st.sidebar.header("Settings")
-    show_visualization = st.sidebar.checkbox("Show visualization", value=True)
-
-    st.sidebar.subheader("Axis Detection")
-    auto_axis = st.sidebar.checkbox(
-        "Auto-detect axis (ChartDete + OCR)", value=True,
-        help="Automatically detect axis labels and calibration",
-    )
-    show_calibration = st.sidebar.checkbox(
-        "Show calibration overlay on chart", value=True,
-        help="Draws the four calibration points + dashed axes on the result "
-             "image so you can see where the auto-detection landed.",
-    )
-    show_calibration_values = st.sidebar.checkbox(
-        "Burn calibration values into image", value=False,
-        help="Also writes the detected values (e.g. '3.0', '1200') next to "
-             "each marker. Off by default because the values are already "
-             "printed on the axis — turn ON to include them in the exported "
-             "visualization.",
-        disabled=not show_calibration,
-    )
-
-    st.sidebar.subheader("Line Sorting")
-    sort_mode = st.sidebar.selectbox(
-        "Sort by",
-        options=["original", "mean_y_desc", "mean_y_asc"],
-        format_func=lambda x: {
-            "original": "Original (Detection Order)",
-            "mean_y_desc": "Mean Y (High → Low)",
-            "mean_y_asc": "Mean Y (Low → High)",
-        }[x],
-    )
-
-    st.sidebar.subheader("Downsampling")
-    downsample_mode = st.sidebar.selectbox(
-        "Mode", options=["max_points", "fixed", "none"], index=0,
-        help="max_points: Limit points per line, fixed: Every N points, none: All points",
-    )
-    if downsample_mode == "fixed":
-        fixed_step = st.sidebar.slider("Fixed step (every N points)", 1, 50, 10)
-        max_points = 50
-    elif downsample_mode == "max_points":
-        max_points = st.sidebar.slider("Max points per line", 10, 200, 50)
-        fixed_step = 10
-    else:
-        fixed_step, max_points = 10, 50
+    # Legacy Single-image / PDF Gallery tabs used to populate these from
+    # a Settings expander in the sidebar. Those tabs are now gone, so
+    # we just return sensible defaults — anything that still happens to
+    # call `_render_single_image_pipeline` (internal diagnostic paths)
+    # gets a working config without the curator seeing any extra UI.
+    show_visualization = True
+    auto_axis = True
+    show_calibration = True
+    show_calibration_values = False
+    sort_mode = "original"
+    downsample_mode = "max_points"
+    fixed_step = 10
+    max_points = 50
 
     # Extend-mask / X-grid step are per-image controls, rendered inline in
     # the Curves section (near the Resample button) so their effect on
@@ -1008,33 +1302,29 @@ def _render_sidebar():
 def _load_models(config):
     """Load LineFormer (required) + ChartDete (optional); return both.
 
-    Non-fatal on missing weights so the rest of the app keeps running and
-    the user can fall back to the wpd-auto backend path for extraction.
+    Non-fatal — the Paper → wpd-auto / Claude + KMDS workflows don't
+    need either model (wpd-auto backend digitizes server-side), so
+    failures are swallowed quietly instead of plastering a wall of
+    mmcv/torch tracebacks across the sidebar on every rerun. The
+    actual error is still available in the server logs for anyone
+    debugging the legacy Single-image / PDF Gallery tabs.
     """
+    import logging as _logging
+    _log = _logging.getLogger("figharvest.models")
+
     infer_module = None
-    with st.spinner("Loading LineFormer model..."):
-        try:
-            infer_module = load_lineformer_model()
-            st.sidebar.success("LineFormer loaded!")
-        except FileNotFoundError as e:
-            st.sidebar.error(
-                "LineFormer weights not found — place iter_3000.pth under "
-                "`models/`. Only the PDF Gallery tab needs this; the "
-                "wpd-auto pipeline works without it.")
-            st.sidebar.caption(str(e))
-        except Exception as e:  # noqa: BLE001
-            st.sidebar.error("LineFormer load failed.")
-            st.sidebar.caption(str(e))
+    try:
+        infer_module = load_lineformer_model()
+    except Exception as e:
+        _log.info("LineFormer unavailable: %s", e)
 
     chartdete_module = None
     if config["auto_axis"]:
-        with st.spinner("Loading ChartDete model..."):
-            try:
-                chartdete_module = load_chartdete_model()
-                st.sidebar.success("ChartDete loaded!")
-            except Exception as e:
-                st.sidebar.warning(f"ChartDete not available: {e}")
-                config["auto_axis"] = False
+        try:
+            chartdete_module = load_chartdete_model()
+        except Exception as e:
+            _log.info("ChartDete unavailable: %s", e)
+            config["auto_axis"] = False
     return infer_module, chartdete_module
 
 
@@ -2427,10 +2717,19 @@ def paper_to_wpda_tab(config):
     )
     if pdf_file is not None:
         if ss.get(k_name) != pdf_file.name:
-            ss[k_bytes] = pdf_file.getvalue()
+            _new_bytes = pdf_file.getvalue()
+            ss[k_bytes] = _new_bytes
             ss[k_name] = pdf_file.name
             ss.pop(k_figs, None)
             ss.pop(k_sel, None)
+            # Rehydrate whatever we had for this PDF in a previous
+            # session (labels, KMDS JSON, pids, pulled df, …) so the
+            # curator doesn't retype anything.
+            if _load_session_cache(ss, _new_bytes):
+                st.success(
+                    "🔄 以前の作業状態を復元しました "
+                    "(KMDS 抽出 / ラベル / wpd-auto pids / Pull 済 df)"
+                )
     if not ss.get(k_bytes):
         st.info("PDF をここにドロップしてください。")
         return
@@ -2509,7 +2808,29 @@ def paper_to_wpda_tab(config):
 
     st.success(f"{len(figs)} 枚の図を検出。ボタンで選択/解除。")
 
-    captions = [f"#{i+1} (p.{m.get('page','?')})" for i, (_, m) in enumerate(figs)]
+    # Try to tag each detected figure with its paper-side figure number
+    # (from KMDS extraction) so the UI label and the downstream wpd-auto
+    # work name both read "Fig. 4" instead of just "#3". Falls through
+    # silently when KMDS has not been extracted yet.
+    _kmds_for_tag = {}
+    try:
+        _krt = ss.get("paper_claudeproj_json_text", "") or ""
+        if _krt.strip():
+            import json as _jrt
+            _kmds_for_tag = _jrt.loads(_krt)
+    except Exception:
+        _kmds_for_tag = {}
+    fig_tag_map = _detected_to_kmds_fig_map(figs, _kmds_for_tag)
+    ss["paper_wpda_fig_tag_map"] = fig_tag_map
+
+    captions = []
+    for i, (_, m) in enumerate(figs):
+        tag = fig_tag_map[i] if i < len(fig_tag_map) else None
+        lbl = (tag or {}).get("label") if tag else None
+        if lbl:
+            captions.append(f"{lbl} · p.{m.get('page','?')} · det#{i+1}")
+        else:
+            captions.append(f"#{i+1} · p.{m.get('page','?')}")
     k_multi = "paper_wpda_multi_sel"
     if k_multi not in ss:
         ss[k_multi] = []
@@ -2555,6 +2876,31 @@ def paper_to_wpda_tab(config):
                 f'</div>',
                 unsafe_allow_html=True,
             )
+            # Editable panel label — pre-filled from the KMDS auto-tag
+            # (`Fig. 4a` etc.) but curator can overwrite. KMDS extraction
+            # often misses non-data panels (schematics, band structures),
+            # so the auto-tag may be wrong or empty; this input is the
+            # single source of truth for the downstream wpd-auto work name
+            # and the pulled df_all["fig"] column.
+            _default_lbl = ""
+            tag = fig_tag_map[i] if i < len(fig_tag_map) else None
+            if tag and tag.get("label"):
+                _default_lbl = str(tag["label"])
+            _lbl_key = f"paper_wpda_lbl_{i}"
+            _lbl_store_key = "paper_wpda_lbl_overrides"
+            _lbl_store = ss.setdefault(_lbl_store_key, {})
+            # Honor curator edit when present, else re-sync with auto-tag
+            # so a new KMDS extraction updates untouched labels.
+            if _lbl_key not in ss:
+                ss[_lbl_key] = _lbl_store.get(i, _default_lbl)
+            _user_lbl = st.text_input(
+                f"label #{i+1}", key=_lbl_key, label_visibility="collapsed",
+                placeholder="Fig. 4a",
+            )
+            if _user_lbl != _lbl_store.get(i, _default_lbl):
+                _lbl_store[i] = _user_lbl
+                _save_session_cache(ss, ss.get(k_bytes, b""))
+
             btn_label = "✓ 選択中" if is_sel else "選択"
             btn_type = "primary" if is_sel else "secondary"
             if st.button(btn_label, key=f"paper_wpda_sel_{i}",
@@ -2752,6 +3098,41 @@ def paper_to_wpda_tab(config):
                      "shape": meta.get("shape"),
                      "line_style": meta.get("line_style")}
                     for sid, meta in acc.items()]
+
+        def _all_sample_names_for_fig(fig_1based: int):
+            """Return KMDS sample names plotted in this fig, in legend order.
+
+            Pulls from each graph's `samples[]` (which lists every series,
+            not just the ones with a resolved marker) so the greedy name-
+            fill below has the full list to work with — not just the
+            subset `sample_markers[]` could identify by shape+color.
+            Falls back to the paper-wide samples[] when per-fig is empty.
+            """
+            idx = int(fig_1based) - 1
+            order = []
+            seen = set()
+
+            def _push(sid):
+                nm = _name_map_reg.get(str(sid), str(sid))
+                if nm and nm not in seen:
+                    seen.add(nm)
+                    order.append(nm)
+
+            if 0 <= idx < len(_figs_reg) and isinstance(_figs_reg[idx], dict):
+                for g in _figs_reg[idx].get("graphs") or []:
+                    if not isinstance(g, dict):
+                        continue
+                    for s in g.get("samples") or []:
+                        sid = (s.get("sample local id")
+                                or s.get("sample_local_id")
+                                or s) if isinstance(s, dict) else s
+                        if sid:
+                            _push(sid)
+            if not order:
+                # Paper-wide fallback: every sample in the publication.
+                for sid in _name_map_reg.keys():
+                    _push(sid)
+            return order
 
         def _hex_to_rgb_r(h):
             if not h:
@@ -2992,6 +3373,41 @@ def paper_to_wpda_tab(config):
                         "autoDetectionData": None,
                     })
 
+                # Greedy KMDS-name reassignment: after shape+color matching,
+                # datasets still carrying a generic shape name ("triangle",
+                # "circle #644", "series 3") are reassigned to any KMDS
+                # sample name that no dataset has claimed yet. KMDS
+                # extraction often populates samples[] fully (x=0 / x=0.5 …)
+                # but sample_markers[] only sparsely — this closes that gap
+                # so the wpd-auto Datasets list reads like the paper.
+                def _is_generic_name(nm: str) -> bool:
+                    """Shape-only ('triangle'), shape+color ('circle #644'),
+                    or 'series N' — all the fallback branches of the naming
+                    cascade above."""
+                    if not nm:
+                        return True
+                    n = nm.strip().lower()
+                    import re as _re_gn
+                    if n in _SHAPE_ALIASES or n in {"dot", "x", "cross",
+                                                      "plus"}:
+                        return True
+                    if _re_gn.match(r"^(open_)?(triangle|square|circle"
+                                     r"|diamond|star|cross|plus|dot|x)"
+                                     r"(_\w+)?\s*(#[0-9a-f]+)?$", n):
+                        return True
+                    if _re_gn.match(r"^series\s*\d+$", n):
+                        return True
+                    return False
+
+                _all_kmds_names = _all_sample_names_for_fig(fig_idx + 1)
+                _claimed = {d["name"] for d in datasetColl
+                            if not _is_generic_name(d["name"])}
+                _unclaimed = [n for n in _all_kmds_names
+                              if n and n not in _claimed]
+                for d in datasetColl:
+                    if _is_generic_name(d["name"]) and _unclaimed:
+                        d["name"] = _unclaimed.pop(0)
+
                 # Merge datasets that resolved to the same name (markernet
                 # sometimes returns duplicate series — open+filled markers, or
                 # sub-panel bleed). Keep first-seen order and colour.
@@ -3026,8 +3442,52 @@ def paper_to_wpda_tab(config):
                 sha = _hash.sha256(blob).hexdigest()
                 cid = str(_uuid.uuid4()); sid = str(_uuid.uuid4())
                 pid = str(_uuid.uuid4())
+                # Prefer the curator-edited label ("Fig. 4a" etc.) when
+                # present, else the KMDS auto-tag, else positional index.
+                # Labels like "Fig. 4a" become "fig4a" in the work name.
+                _lbl_store = ss.get("paper_wpda_lbl_overrides") or {}
+                _user_lbl = (_lbl_store.get(fig_idx) or "").strip()
+                _fig_tag_map = ss.get("paper_wpda_fig_tag_map") or []
+                _tag_entry = (_fig_tag_map[fig_idx]
+                              if fig_idx < len(_fig_tag_map) else None)
+                _tag_num = (_tag_entry or {}).get("numeric") if _tag_entry else None
+                _tag_panel = (_tag_entry or {}).get("panel") if _tag_entry else None
+                import re as _re_lbl
+                # Parse user override — "Fig.4a" / "fig 4a" / "S2b" /
+                # "Fig. S12c" → (int_or_prefixed_str_for_number, letter).
+                # Falls through silently when input is empty or unparseable.
+                if _user_lbl:
+                    _ulbm = _re_lbl.search(
+                        r"(S?)0*(\d+)\s*([a-z]?)",
+                        _user_lbl, flags=_re_lbl.IGNORECASE,
+                    )
+                    if _ulbm:
+                        _prefix = _ulbm.group(1).upper()
+                        _digits = _ulbm.group(2)
+                        _letter = (_ulbm.group(3) or "").lower()
+                        # paper_fig stays int when no "S" prefix (back-compat
+                        # with int-keyed axis_props lookup); supplementary
+                        # figures become e.g. "S2" string.
+                        try:
+                            _tag_num = (int(_digits) if not _prefix
+                                        else f"{_prefix}{_digits}")
+                        except ValueError:
+                            pass
+                        if _letter:
+                            _tag_panel = _letter
+                _resolved_lbl = _user_lbl or (_tag_entry or {}).get("label")
+                if _resolved_lbl:
+                    _fig_part = _re_lbl.sub(r"[^A-Za-z0-9]+", "",
+                                             str(_resolved_lbl)).lower()
+                    if not _fig_part:
+                        _fig_part = f"fig{fig_idx+1}"
+                elif _tag_num is not None:
+                    _fig_part = (f"fig{_tag_num}{_tag_panel}"
+                                 if _tag_panel else f"fig{_tag_num}")
+                else:
+                    _fig_part = f"fig{fig_idx+1}"
                 name = (f"{ss.get(k_name,'paper').replace('.pdf','')}"
-                        f"_fig{fig_idx+1}_p{meta.get('page','?')}.png")
+                        f"_{_fig_part}_p{meta.get('page','?')}.png")
                 r_img = _rqa.put(
                     f"{col_base}/images/{sha}?client_id={cid}&session_id={sid}",
                     headers={**h_user, "Content-Type":"image/png"},
@@ -3061,6 +3521,9 @@ def paper_to_wpda_tab(config):
                     continue
                 pids.append({"fig": fig_idx, "page": meta.get("page"),
                              "project_id": pid,
+                             "paper_fig": _tag_num,
+                             "fig_label": _resolved_lbl,
+                             "fig_panel": _tag_panel,
                              "series_count": len(datasetColl),
                              "point_count": sum(len(d["data"]) for d in datasetColl),
                              "calibrated": bool(axesColl)})
@@ -3070,6 +3533,20 @@ def paper_to_wpda_tab(config):
                           text=f"完了 ({i}/{len(multi_sel)})")
 
         ss["paper_wpda_pids"] = pids
+        _save_session_cache(ss, ss.get(k_bytes, b""))
+        try:
+            import ald_db as _ald_log
+            _ald_log.log_action(
+                _user_db_path(), user=_current_user(),
+                action="wpd_auto_create",
+                pdf_name=ss.get(k_name),
+                pdf_hash=_pdf_hash(ss.get(k_bytes, b"")),
+                details={"created": len(pids),
+                          "failed": len(errs),
+                          "method": extract_method},
+            )
+        except Exception:
+            pass
         prog.progress(1.0, text="全件完了")
         if pids:
             st.success(
@@ -3137,7 +3614,9 @@ def paper_to_wpda_tab(config):
     if not pids_list:
         st.info("先に Step 2 で wpd-auto に登録してください。")
     else:
-        fig_labels = ", ".join(f"fig#{p['fig']+1}" for p in pids_list[:10])
+        fig_labels = ", ".join(
+            (p.get("fig_label") or f"fig#{p['fig']+1}")
+            for p in pids_list[:10])
         more = "..." if len(pids_list) > 10 else ""
         st.caption(f"登録済み: {len(pids_list)} 件 ({fig_labels}{more})")
         if st.button(
@@ -3239,11 +3718,28 @@ def paper_to_wpda_tab(config):
                     if not wpd_str:
                         continue
                     proj = _jp.loads(wpd_str)
-                    fig_1 = p["fig"] + 1
+                    # Panel-aware grouping: use the full label
+                    # ("Fig. 4a") as the group key so 4a and 4b stay
+                    # separate per-fig views. fig_num keeps just the
+                    # number (int for "4", str for "S2") for the
+                    # Section 4.5 axis_props lookup. Positional
+                    # fallback when nothing resolved.
+                    fig_num = (p.get("paper_fig")
+                               if p.get("paper_fig") is not None
+                               else p["fig"] + 1)
+                    fig_label_str = (p.get("fig_label")
+                                     or (f"Fig. {fig_num}" if fig_num else ""))
+                    fig_1 = fig_label_str or f"#{p['fig']+1}"
                     for ds in proj.get("datasetColl", []):
                         label = ds.get("name", "unnamed")
                         match = kmds_name_to_id.get(_norm_name(label))
                         sid = match[0] if match else ""
+                        # Unify the displayed series name with the KMDS
+                        # canonical sample name when the fuzzy match hit,
+                        # so DB rows, SD2 paste CSVs and the per-fig view
+                        # all read the paper's own naming instead of
+                        # wpd-auto's possibly-edited label.
+                        canon_name = match[1] if match else label
                         # Extract color from wpd-auto (several possible fields)
                         color_hex = None
                         for src in (ds.get("colorRGB"),
@@ -3254,7 +3750,7 @@ def paper_to_wpda_tab(config):
                                 color_hex = _rgb_to_hex(src)
                                 if color_hex:
                                     break
-                        series_meta.setdefault(fig_1, {})[label] = {
+                        series_meta.setdefault(fig_1, {})[canon_name] = {
                             "color_hex": color_hex,
                         }
                         for pt in ds.get("data", []):
@@ -3262,9 +3758,11 @@ def paper_to_wpda_tab(config):
                             if len(v) >= 2:
                                 rows.append({
                                     "fig": fig_1,
+                                    "fig_num": fig_num,
+                                    "fig_label": fig_label_str,
                                     "page": p.get("page"),
                                     "sample_id": sid,
-                                    "sample_name": label,
+                                    "sample_name": canon_name,
                                     "x": float(v[0]), "y": float(v[1]),
                                 })
                 except Exception:
@@ -3283,6 +3781,20 @@ def paper_to_wpda_tab(config):
                                 .sort_values(["fig", "sample_name", "x"])
                                 .reset_index(drop=True))
                 ss["paper_wpda_pulled_df"] = df_all
+                _save_session_cache(ss, ss.get(k_bytes, b""))
+                try:
+                    import ald_db as _ald_log
+                    _ald_log.log_action(
+                        _user_db_path(), user=_current_user(),
+                        action="wpd_auto_pull",
+                        pdf_name=ss.get(k_name),
+                        pdf_hash=_pdf_hash(ss.get(k_bytes, b"")),
+                        details={"points": int(len(df_all)),
+                                  "series": int(df_all['sample_name'].nunique()),
+                                  "figs": int(df_all['fig'].nunique())},
+                    )
+                except Exception:
+                    pass
                 unlinked = (df_all["sample_id"] == "").sum()
                 st.success(
                     f"✅ {len(df_all)} 点 / "
@@ -3305,18 +3817,23 @@ def paper_to_wpda_tab(config):
                 use_container_width=True,
             )
             st.markdown("**figごとに表示:**")
-            fig_ids = sorted(df_all["fig"].unique())
+            fig_ids = sorted(df_all["fig"].dropna().unique().tolist())
             sel_fig_pulled = st.selectbox(
                 "fig を選択",
                 options=fig_ids,
-                format_func=lambda n: f"#{n}",
                 key="paper_wpda_pulled_fig_pick",
             )
             sub_df = df_all[df_all["fig"] == sel_fig_pulled].reset_index(drop=True)
+            # Slugify the fig label for file names / widget keys since
+            # "Fig. 4a" contains spaces and a dot that break filenames
+            # and confuse Streamlit's unique-key tracking.
+            import re as _re_fslug
+            _fig_slug = _re_fslug.sub(r"[^A-Za-z0-9]+", "",
+                                        str(sel_fig_pulled)) or "fig"
             tbl_col, chart_col = st.columns([1, 2])
             with tbl_col:
                 st.caption(
-                    f"#{sel_fig_pulled}: "
+                    f"{sel_fig_pulled}: "
                     f"{sub_df['sample_name'].nunique()} 系列 / "
                     f"{len(sub_df)} 点"
                 )
@@ -3325,13 +3842,61 @@ def paper_to_wpda_tab(config):
                     use_container_width=True, hide_index=True, height=440,
                 )
                 st.download_button(
-                    f"⬇ #{sel_fig_pulled} の CSV",
+                    f"⬇ {sel_fig_pulled} の CSV",
                     data=sub_df.to_csv(index=False).encode("utf-8"),
-                    file_name=f"wpda_fig{sel_fig_pulled}.csv",
+                    file_name=f"wpda_{_fig_slug}.csv",
                     mime="text/csv",
-                    key=f"paper_wpda_pulled_dl_{sel_fig_pulled}",
+                    key=f"paper_wpda_pulled_dl_{_fig_slug}",
                     use_container_width=True,
                 )
+
+                # ── SD2 貼り付け用: 系列ごとの raw x,y CSV ──
+                # SD2 の data 登録画面は 2 列 (x,y カンマ区切り) のテキストを
+                # 受け付ける。論文グラフ上の単位をそのまま SD2 側で入力する
+                # 運用なので、ここでは単位変換せず wpd-auto から取れた生値を
+                # そのまま出す。
+                st.markdown("---")
+                st.caption("📋 SD2 貼り付け用 (生 x,y)")
+                samples = sorted(sub_df["sample_name"].dropna().unique().tolist())
+                if samples:
+                    sel_sample = st.selectbox(
+                        "系列を選択",
+                        options=samples,
+                        key=f"paper_wpda_pulled_sample_pick_{_fig_slug}",
+                    )
+                    import re as _re_dl
+                    xy_df = (sub_df[sub_df["sample_name"] == sel_sample]
+                             [["x", "y"]].sort_values("x"))
+                    xy_csv = xy_df.to_csv(index=False, header=True,
+                                           lineterminator="\n")
+                    _safe = _re_dl.sub(r"[^A-Za-z0-9_.-]+", "_",
+                                        str(sel_sample))
+                    st.download_button(
+                        f"⬇ {sel_sample} の x,y CSV",
+                        data=xy_csv.encode("utf-8"),
+                        file_name=f"{_fig_slug}_{_safe}.csv",
+                        mime="text/csv",
+                        key=(f"paper_wpda_pulled_xy_dl_"
+                             f"{_fig_slug}_{_safe}"),
+                        use_container_width=True,
+                    )
+                    st.text_area(
+                        "コピペ用",
+                        value=xy_csv,
+                        height=180,
+                        key=(f"paper_wpda_pulled_xy_txt_"
+                             f"{_fig_slug}_{_safe}"),
+                        help="SD2 のデータ入力欄にそのまま貼り付け可能。"
+                             "単位は論文グラフ記載のまま SD2 側で入力。",
+                    )
+                    st.download_button(
+                        f"⬇ {sel_fig_pulled} 全系列 ZIP (x,y per sample)",
+                        data=_build_xy_zip_for_fig(sub_df),
+                        file_name=f"{_fig_slug}_xy_bundle.zip",
+                        mime="application/zip",
+                        key=f"paper_wpda_pulled_xyzip_dl_{_fig_slug}",
+                        use_container_width=True,
+                    )
             with chart_col:
                 try:
                     import plotly.express as _px
@@ -3418,11 +3983,27 @@ def paper_to_wpda_tab(config):
                             if not cur.get(k) and meta.get(k):
                                 cur[k] = meta.get(k)
 
-            def _samples_for_fig(fig_1based: int):
+            def _samples_for_fig(fig_1based):
                 """Return list of {"sid":..., "name":..., "color":..., ...}
                 Fig-specific samples+markers first; falls back to paper-wide
-                marker pool (sid set from the fig's graph.samples[])."""
-                idx = int(fig_1based) - 1
+                marker pool (sid set from the fig's graph.samples[]).
+
+                Accepts int (1-based positional), or string label like
+                "Fig. 4a" / "S2" — any digits in the string are parsed as
+                the figure number; the panel letter is ignored here
+                because KMDS figures are keyed per-figure, not per-panel.
+                """
+                import re as _re_sf
+                if isinstance(fig_1based, str):
+                    _m = _re_sf.search(r"(\d+)", fig_1based)
+                    if not _m:
+                        return []
+                    idx = int(_m.group(1)) - 1
+                else:
+                    try:
+                        idx = int(fig_1based) - 1
+                    except (TypeError, ValueError):
+                        return []
                 if 0 <= idx < len(_figs_a) and isinstance(_figs_a[idx], dict):
                     fig = _figs_a[idx]
                     sids = set()
@@ -3519,8 +4100,12 @@ def paper_to_wpda_tab(config):
                             "Claude+KMDS タブで抽出してからやり直してください。"
                         )
                         continue
-                    fig_overrides = overrides.setdefault(int(fno), {})
-                    fig_meta = series_meta.get(int(fno), {})
+                    # fno is now a label string ("Fig. 4a") not an int,
+                    # so key overrides/meta dicts by fno directly — all
+                    # the downstream df_all["fig"] == fno comparisons
+                    # work on the same type.
+                    fig_overrides = overrides.setdefault(fno, {})
+                    fig_meta = series_meta.get(fno, {})
                     # Show KMDS sample marker reference first
                     kmds_markers = [s for s in samples if s.get("color")]
                     if kmds_markers:
@@ -3605,7 +4190,7 @@ def paper_to_wpda_tab(config):
                 touched = 0
                 for fno, mp in overrides.items():
                     for lbl, sid in mp.items():
-                        mask = ((df_updated["fig"] == int(fno))
+                        mask = ((df_updated["fig"] == fno)
                                 & (df_updated["sample_name"] == lbl))
                         if mask.any():
                             df_updated.loc[mask, "sample_id"] = sid
@@ -3687,6 +4272,27 @@ def paper_to_wpda_tab(config):
                         mark_edited=mark_fixed,
                     )
                     conn.close()
+                    try:
+                        ald_db.log_action(
+                            _user_db_path(), user=_current_user(),
+                            action="db_ingest",
+                            doi=result.get("doi"),
+                            pdf_name=ss.get("paper_wpda_pdf_name"),
+                            pdf_hash=_pdf_hash(
+                                ss.get("paper_wpda_pdf_bytes", b"")),
+                            details={
+                                "samples": result.get("this_samples"),
+                                "measurements": result.get("this_measurements"),
+                                "points": result.get("this_points"),
+                                "wiped_measurements": result.get(
+                                    "wiped_measurements"),
+                                "replace_existing": bool(replace_ex),
+                                "force_overwrite": bool(force_ow),
+                                "mark_edited": bool(mark_fixed),
+                            },
+                        )
+                    except Exception:
+                        pass
                     if "error" in result:
                         st.error(result["error"])
                     else:
@@ -3719,14 +4325,15 @@ def paper_to_wpda_tab(config):
                 except Exception as e:
                     st.error(f"DB 投入失敗: {type(e).__name__}: {e}")
 
-            # ── Step 4.5: SI unit conversion (SD2-compatible via Pint) ──
-            # Starrydata は Pint の to_base_units() で SI 基本単位に統一して
-            # DB に入っている。df_all は論文内の単位のままなので、
-            # Section 5 の重ね描きが意味を持つよう KMDS の
-            # `axis.unit` を Pint に食わせて同じ SI 基本単位系に変換する。
-            # Pint がパースできない / `arb. u.` 等は fallback として生値維持。
+            # ── Step 4.5: canonical unit conversion (SD2-compatible) ──
+            # Starrydata2 は性質ごとに固定の canonical 単位で保存している
+            # (Seebeck=µV/K, 比容量=mAh/g, 電流密度=mA/cm², …)。SI 基本単位
+            # (V/K, C/kg, A/m²) で統一するとズレるので、KMDS の axis.quantity
+            # から canonical 単位を引いて Pint で計算変換する。canonical が
+            # 見つからない / Pint がパースできない / `arb. u.` 等は fallback
+            # として SI 基本単位 (_to_si) に落とし、最終的には生値維持。
             st.divider()
-            st.subheader("4.5 SI 単位系に変換 (Starrydata 対照用)")
+            st.subheader("4.5 Starrydata canonical 単位系に変換")
             import json as _jsi
             _kmds_si = {}
             _krsi = ss.get("paper_claudeproj_json_text", "") or ""
@@ -3735,7 +4342,7 @@ def paper_to_wpda_tab(config):
                     _kmds_si = _jsi.loads(_krsi)
                 except Exception:
                     _kmds_si = {}
-            unit_map = _axis_units_from_kmds(_kmds_si) if _kmds_si else {}
+            axis_props = _axis_props_from_kmds(_kmds_si) if _kmds_si else {}
 
             import pandas as _pdsi
             df_si = df_all.copy()
@@ -3750,18 +4357,48 @@ def paper_to_wpda_tab(config):
 
             conv_rows = []
             conv_errors = []
-            for fno in sorted(df_si["fig"].unique()):
-                rec = unit_map.get(int(fno), {}) or {}
-                ux_raw = rec.get("x")
-                uy_raw = rec.get("y")
-                mask = df_si["fig"] == fno
+            missing_fig_keys = []
+            # Prefer fig_num (int 4 / str "S2") for axis_props lookup when
+            # the pulled frame carries it — fig itself is now the panel
+            # label ("Fig. 4a") which doesn't match the KMDS positional
+            # keys. Fall back to parsing fig when fig_num is missing.
+            _group_col = "fig_num" if "fig_num" in df_si.columns else "fig"
+            for fno in sorted(
+                    (v for v in df_si[_group_col].unique() if v is not None),
+                    key=lambda v: (0 if isinstance(v, int) else 1, str(v)),
+            ):
+                try:
+                    _fno_i = int(fno)
+                except (TypeError, ValueError):
+                    import re as _re_f45
+                    _m = _re_f45.search(r"(\d+)", str(fno))
+                    _fno_i = int(_m.group(1)) if _m else None
+                rec = (axis_props.get(_fno_i)
+                       or axis_props.get(str(_fno_i))
+                       or axis_props.get(str(fno))
+                       or axis_props.get(f"Fig. {_fno_i}")
+                       or axis_props.get(f"Fig {_fno_i}")
+                       or axis_props.get(f"fig{_fno_i}")
+                       or {})
+                if not rec:
+                    missing_fig_keys.append(_fno_i)
+                x_rec = rec.get("x") or {"unit": None, "quantity": None}
+                y_rec = rec.get("y") or {"unit": None, "quantity": None}
+                ux_raw = x_rec.get("unit")
+                uy_raw = y_rec.get("unit")
+                qx = x_rec.get("quantity")
+                qy = y_rec.get("quantity")
+                # KMDS canonical target (empty → fallback to SI base)
+                ux_target = _kmds_canonical_unit(qx)
+                uy_target = _kmds_canonical_unit(qy)
+                mask = df_si[_group_col] == fno
 
                 # X axis
                 if ux_raw is not None:
                     _vals_x = df_si.loc[mask, "x"].tolist()
                     _out_x, _si_x, _err_x = [], None, None
                     for v in _vals_x:
-                        vs, us, err = _to_si(v, ux_raw)
+                        vs, us, err = _to_canonical(v, ux_raw, ux_target)
                         _out_x.append(vs)
                         if _si_x is None and us is not None:
                             _si_x = us
@@ -3772,14 +4409,15 @@ def paper_to_wpda_tab(config):
                     df_si.loc[mask, "unit_x_si"] = _si_x
                     if _err_x:
                         conv_errors.append(
-                            f"fig #{fno} x ({ux_raw!r}): {_err_x}"
+                            f"fig #{fno} x ({ux_raw!r} → "
+                            f"{ux_target or 'SI base'!r}): {_err_x}"
                         )
                 # Y axis
                 if uy_raw is not None:
                     _vals_y = df_si.loc[mask, "y"].tolist()
                     _out_y, _si_y, _err_y = [], None, None
                     for v in _vals_y:
-                        vs, us, err = _to_si(v, uy_raw)
+                        vs, us, err = _to_canonical(v, uy_raw, uy_target)
                         _out_y.append(vs)
                         if _si_y is None and us is not None:
                             _si_y = us
@@ -3790,18 +4428,23 @@ def paper_to_wpda_tab(config):
                     df_si.loc[mask, "unit_y_si"] = _si_y
                     if _err_y:
                         conv_errors.append(
-                            f"fig #{fno} y ({uy_raw!r}): {_err_y}"
+                            f"fig #{fno} y ({uy_raw!r} → "
+                            f"{uy_target or 'SI base'!r}): {_err_y}"
                         )
 
                 conv_rows.append({
                     "fig": fno,
-                    "unit_x (raw)": ux_raw or "",
-                    "unit_x (SI base)":
+                    "quantity x": qx or "",
+                    "unit x (raw)": ux_raw or "",
+                    "unit x (canonical)": ux_target or "(SI base)",
+                    "unit x (変換後)":
                         df_si.loc[mask, "unit_x_si"].dropna().iloc[0]
                         if mask.any() and df_si.loc[mask, "unit_x_si"]
                         .notna().any() else "",
-                    "unit_y (raw)": uy_raw or "",
-                    "unit_y (SI base)":
+                    "quantity y": qy or "",
+                    "unit y (raw)": uy_raw or "",
+                    "unit y (canonical)": uy_target or "(SI base)",
+                    "unit y (変換後)":
                         df_si.loc[mask, "unit_y_si"].dropna().iloc[0]
                         if mask.any() and df_si.loc[mask, "unit_y_si"]
                         .notna().any() else "",
@@ -3809,9 +4452,34 @@ def paper_to_wpda_tab(config):
 
             if conv_rows:
                 st.caption(
-                    "Pint `to_base_units()` で SI 基本単位に統一 "
-                    "(SD2 physics_pint.py と同じ)。生値と SI 値を並列保持。"
+                    "KMDS `axis.quantity` から Starrydata canonical 単位を "
+                    "引き、Pint `.to(target)` で実計算変換 "
+                    "(例: V/K → µV/K は値を 1e6 倍)。canonical が無い "
+                    "プロパティは SI 基本単位 (`to_base_units()`) に fallback。"
                 )
+                if missing_fig_keys:
+                    _kmds_fig_ids = []
+                    try:
+                        import ald_db as _ald_m
+                        for _f in _ald_m._find_figures(_kmds_si or {}):
+                            if isinstance(_f, dict):
+                                _fid = (_f.get("figure local id")
+                                        or _f.get("figure_local_id"))
+                                if _fid:
+                                    _kmds_fig_ids.append(str(_fid))
+                    except Exception:
+                        pass
+                    st.warning(
+                        f"⚠️ wpd-auto から pull した fig番号 "
+                        f"{missing_fig_keys} は KMDS の axes[] と紐付かず、"
+                        f"canonical 変換がスキップされました "
+                        f"(unit/quantity が None の行の原因)。KMDS 側で "
+                        f"見つかった figure local id: {_kmds_fig_ids or '(なし)'}"
+                        f"。KMDS の `publication.figures[].graphs[].axes[]` に "
+                        f"axis / quantity / unit が入っているか、または "
+                        f"figure local id が wpd-auto のタブ名と一致している "
+                        f"かを確認してください。"
+                    )
                 st.dataframe(_pdsi.DataFrame(conv_rows),
                              use_container_width=True, hide_index=True,
                              height=min(260, 40 + 35 * len(conv_rows)))
@@ -4171,8 +4839,12 @@ def _normalize_kmds_unit(unit: str | None) -> str | None:
     # Order matters: Omega → ohm BEFORE mu-prefix collapse so
     # "mu Omega cm" → "mu ohm cm" → "uohm * cm".
     s = _re_u.sub(r"\bOmega\b", "ohm", s)
-    # Prefix attachment: `mu <Letter>` → `u<Letter>` (micro-prefix)
+    # Prefix attachment: `mu <Letter>` → `u<Letter>` (micro-prefix).
+    # Pint treats bare `µ` (U+00B5) as the SI length unit `micron`, so
+    # KMDS canonical strings like "µ V K^-1" blow up with a
+    # DimensionalityError unless we collapse the µ into the next token.
     s = _re_u.sub(r"\bmu\s+(?=[A-Za-z])", "u", s)
+    s = _re_u.sub(r"µ\s*(?=[A-Za-z])", "u", s)
     s = s.replace("{", "").replace("}", "").replace("\\", "")
     s = _re_u.sub(r"\s+", " ", s).strip()
     # Space between unit tokens → multiplication, respecting '/' separators
@@ -4210,6 +4882,371 @@ def _to_si(value: float, unit: str | None) -> tuple:
     except Exception as e:
         return v, None, f"{type(e).__name__}: {e}"
     return float(q.magnitude), str(q.units), None
+
+
+def _kmds_canonical_unit(quantity) -> str:
+    """Return the KMDS/SD2 canonical unit for a property name.
+
+    Starrydata2 does NOT store all values in SI base units — it keeps
+    customary units per property (µV/K for Seebeck, mAh/g for specific
+    capacity, mA/cm² for current density, …). The KMDS schema's
+    `unit_of(term)` encodes the same convention, so looking it up here
+    gives us the real conversion target. Returns '' when the property
+    can't be matched to a KMDS term, in which case the caller falls
+    back to SI base units.
+    """
+    if quantity is None:
+        return ""
+    if isinstance(quantity, dict):
+        quantity = quantity.get("term") or quantity.get("name") or ""
+    name = str(quantity).strip()
+    if not name:
+        return ""
+    try:
+        import kmds_vocab as _kv
+        if not _kv.available():
+            return ""
+        term = _kv.match(name)
+        if not term:
+            return ""
+        return _kv.unit_of(term) or ""
+    except Exception:
+        return ""
+
+
+def _to_canonical(value, raw_unit, target_unit) -> tuple:
+    """Convert a scalar from `raw_unit` → `target_unit` via Pint.
+
+    Returns (value_converted, unit_used_str, error_or_None). Falls back
+    to SI base units (`_to_si`) when `target_unit` is blank, so callers
+    can pass "" to opt out per-axis without special-casing.
+    """
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return value, None, "non-numeric value"
+    raw_s = "" if raw_unit is None else str(raw_unit).strip()
+    tgt_s = "" if target_unit is None else str(target_unit).strip()
+    if not raw_s:
+        return v, None, "raw unit missing"
+    if not tgt_s:
+        return _to_si(v, raw_s)
+    if raw_s.lower() in _DIMLESS_LITERALS and tgt_s.lower() in _DIMLESS_LITERALS:
+        return v, "dimensionless", None
+
+    # CGS-EM pre-step (Oe/G/emu/kOe/kG → SI equivalent) so the target
+    # conversion below can see a unit Pint understands natively.
+    if raw_s in _MANUAL_CGS_EM:
+        factor, si_u = _MANUAL_CGS_EM[raw_s]
+        reg = _get_pint_registry()
+        tgt_norm = _normalize_kmds_unit(tgt_s) or tgt_s
+        try:
+            q = reg.Quantity(v * factor, si_u).to(tgt_norm)
+        except Exception as e:
+            return v, None, f"{type(e).__name__}: {e}"
+        return float(q.magnitude), str(q.units), None
+
+    raw_norm = _normalize_kmds_unit(raw_s) or raw_s
+    tgt_norm = _normalize_kmds_unit(tgt_s) or tgt_s
+    reg = _get_pint_registry()
+    try:
+        q = reg.Quantity(v, raw_norm).to(tgt_norm)
+    except Exception as e:
+        return v, None, f"{type(e).__name__}: {e}"
+    return float(q.magnitude), str(q.units), None
+
+
+def _build_xy_zip_for_fig(sub_df) -> bytes:
+    """Bundle per-sample x,y CSVs for one figure into a single ZIP.
+
+    Columns kept intentionally minimal (`x,y` with header) because the SD2
+    paste target just parses two comma-separated columns and the curator
+    enters the units manually from the paper graph.
+    """
+    import io as _io_z
+    import re as _re_z
+    import zipfile as _zip_z
+    buf = _io_z.BytesIO()
+    with _zip_z.ZipFile(buf, "w", _zip_z.ZIP_DEFLATED) as zf:
+        for name in sorted(sub_df["sample_name"].dropna().unique().tolist()):
+            xy = (sub_df[sub_df["sample_name"] == name][["x", "y"]]
+                  .sort_values("x"))
+            safe = _re_z.sub(r"[^A-Za-z0-9_.-]+", "_", str(name)) or "series"
+            zf.writestr(
+                f"{safe}.csv",
+                xy.to_csv(index=False, header=True, lineterminator="\n"),
+            )
+    return buf.getvalue()
+
+
+def _kmds_fig_labels(kmds: dict) -> list:
+    """Return ordered list of (figure_local_id, numeric) for KMDS figures.
+
+    Numeric is parsed from the local id (`"Fig. 4"` → 4). Either half may
+    be None. Walker handles both `metadata.publication.figures[]` and the
+    occasional top-level `figures[]` via ald_db._find_figures.
+    """
+    import re as _re
+    import ald_db as _ald
+    out = []
+    for fig in _ald._find_figures(kmds or {}):
+        if not isinstance(fig, dict):
+            continue
+        fid = (fig.get("figure local id")
+               or fig.get("figure_local_id") or "")
+        m = _re.search(r"(\d+)", str(fid))
+        num = int(m.group(1)) if m else None
+        out.append((str(fid), num))
+    return out
+
+
+def _fig_label_from_caption(caption: str) -> tuple:
+    """Parse 'Fig. 3', 'Figure 12b', 'FIG.5' out of the caption prefix.
+    Returns (label, numeric) with either side None when no match."""
+    import re as _re
+    if not caption:
+        return (None, None)
+    m = _re.match(
+        r"\s*(?:FIG(?:URE)?\.?|Fig\.?|Figure)\s*[:：]?\s*(\d+)",
+        str(caption), flags=_re.IGNORECASE,
+    )
+    if not m:
+        return (None, None)
+    n = int(m.group(1))
+    return (f"Fig. {n}", n)
+
+
+def _kmds_figures_info(kmds: dict) -> list:
+    """Richer version of _kmds_fig_labels — also pulls each KMDS figure's
+    graphs so we can map detected panel crops to the KMDS `graph name`
+    (Fig. 4a / 4b / …) instead of stopping at the figure level.
+
+    Returns a list of dicts:
+      {"local_id", "numeric" (S?-prefixed str like "4" / "S2"),
+       "graphs": [{"graph_name", "panel", "graph_id"}]}
+    """
+    import re as _re_fi
+    import ald_db as _ald_fi
+    out = []
+    for fig in _ald_fi._find_figures(kmds or {}):
+        if not isinstance(fig, dict):
+            continue
+        fid_raw = str(fig.get("figure local id") or "").strip()
+        m = _re_fi.search(r"(S?)0*(\d+)", fid_raw, flags=_re_fi.IGNORECASE)
+        num = (f"{m.group(1).upper()}{m.group(2)}" if m else None)
+        gs = []
+        for g in (fig.get("graphs") or []):
+            if not isinstance(g, dict):
+                continue
+            gname = str(g.get("graph name") or "")
+            pm = _re_fi.match(r"Fig\.?\s*S?\d+\s*([a-z])",
+                              gname, flags=_re_fi.IGNORECASE)
+            letter = pm.group(1).lower() if pm else None
+            gs.append({"graph_name": gname,
+                       "panel": letter,
+                       "graph_id": g.get("graph local id")})
+        out.append({"local_id": fid_raw, "numeric": num, "graphs": gs})
+    return out
+
+
+def _detected_to_kmds_fig_map(detected_figs, kmds: dict) -> list:
+    """Map each detected figure crop to the KMDS panel label it best fits.
+
+    Three resolution levels, in order:
+      (A) caption text carries both figure number AND panel letter
+          (e.g. "Fig. 4a: …"): direct match → "Fig. 4a".
+      (B) **Panel-level greedy** when total KMDS panels ≈ detection count
+          (±2): walk detections and KMDS figures in parallel, consuming
+          N panels per N-graph figure. Catches the common case where the
+          PDF detector returns one crop per panel of a multi-panel figure.
+      (C) caption gives figure number only, or positional fallback:
+          figure number resolved, then panel letter assigned per run
+          — consecutive detections that map to the same KMDS figure get
+          panels a, b, c, … in detection order, capped to the number of
+          graphs the KMDS figure actually lists.
+      (D) nothing resolved: label stays None and the UI falls back to
+          `#N · p.P`.
+
+    List length always equals len(detected_figs).
+    """
+    import re as _re_dm
+    kmds_info = _kmds_figures_info(kmds)
+    numeric_to_kinfo = {info["numeric"]: info
+                        for info in kmds_info if info.get("numeric")}
+    letters = "abcdefghijklmnopqrstuvwxyz"
+
+    # Panel-level greedy pass: if the detector returned exactly one crop
+    # per KMDS panel, align them 1:1 so a 9-panel figure's nine
+    # detections become Fig. 4a/4b/…/4i. STRICT equality required —
+    # anything else and we misassign (e.g. the common case where the AI
+    # only extracted the data-bearing panels but the detector returned
+    # every panel including schematics / band structures).
+    total_panels = sum(max(1, len(k["graphs"])) for k in kmds_info)
+    multi_panel_exists = any(len(k["graphs"]) > 1 for k in kmds_info)
+    if (multi_panel_exists and total_panels > 0
+            and total_panels == len(detected_figs)):
+        greedy = [None] * len(detected_figs)
+        di = 0
+        for kinfo in kmds_info:
+            num = kinfo["numeric"]
+            n_panels = max(1, len(kinfo["graphs"]))
+            for pi in range(n_panels):
+                if di >= len(detected_figs):
+                    break
+                panel = None
+                if len(kinfo["graphs"]) > 1:
+                    g = (kinfo["graphs"][pi]
+                         if pi < len(kinfo["graphs"]) else None)
+                    panel = ((g or {}).get("panel")
+                             or (letters[pi]
+                                 if pi < len(letters) else None))
+                label = (f"Fig. {num}{panel}" if (num and panel)
+                         else (f"Fig. {num}" if num else None))
+                greedy[di] = {"label": label, "numeric": num,
+                              "panel": panel, "source": "panel-greedy"}
+                di += 1
+            if di >= len(detected_figs):
+                break
+        # Fill remainder (if detections > panels) with None entries.
+        for i in range(len(greedy)):
+            if greedy[i] is None:
+                greedy[i] = {"label": None, "numeric": None,
+                             "panel": None, "source": "none"}
+        return greedy
+
+    # Pass 1: resolve figure AND (when possible) caption-panel for each.
+    resolved = []
+    for i, (_, meta) in enumerate(detected_figs):
+        cap = str((meta or {}).get("caption") or "")
+        cap_label, cap_num = _fig_label_from_caption(cap)
+        cap_panel = None
+        pm = _re_dm.search(r"Fig\.?\s*\d+\s*\(?([a-z])\)?",
+                            cap, flags=_re_dm.IGNORECASE)
+        if pm:
+            cap_panel = pm.group(1).lower()
+        kinfo = None
+        source = "none"
+        if cap_num is not None and str(cap_num) in numeric_to_kinfo:
+            kinfo = numeric_to_kinfo[str(cap_num)]
+            source = "caption+kmds"
+        elif cap_num is not None:
+            # caption gave a number, but KMDS doesn't have that figure
+            source = "caption-only"
+        elif i < len(kmds_info):
+            kinfo = kmds_info[i]
+            source = "positional-kmds"
+        resolved.append({
+            "kinfo": kinfo,
+            "cap_num": cap_num,
+            "cap_panel": cap_panel,
+            "source": source,
+        })
+
+    # Pass 2: assign panel letters per run of same-KMDS-figure detections.
+    out = []
+    run_counter: dict = {}
+    for i, r in enumerate(resolved):
+        kinfo = r["kinfo"]
+        cap_panel = r["cap_panel"]
+        if kinfo is None:
+            if r["cap_num"] is not None:
+                lbl = (f"Fig. {r['cap_num']}{cap_panel}"
+                       if cap_panel else f"Fig. {r['cap_num']}")
+                out.append({"label": lbl, "numeric": r["cap_num"],
+                            "panel": cap_panel, "source": r["source"]})
+            else:
+                out.append({"label": None, "numeric": None,
+                            "panel": None, "source": "none"})
+            continue
+        num = kinfo["numeric"]
+        n_graphs = len(kinfo["graphs"]) or 0
+        # Pick panel: caption > positional-within-run.
+        panel = cap_panel
+        if panel is None and n_graphs > 1:
+            idx = run_counter.get(num, 0)
+            if idx < n_graphs:
+                # Prefer the panel letter the KMDS graph itself carries;
+                # fall back to a-z if the graph name didn't resolve.
+                g = kinfo["graphs"][idx]
+                panel = g.get("panel") or (letters[idx]
+                                           if idx < len(letters) else None)
+            run_counter[num] = idx + 1
+        elif panel is None and n_graphs == 1:
+            # Single-panel figure: no letter.
+            panel = None
+        label = (f"Fig. {num}{panel}" if (num and panel)
+                 else (f"Fig. {num}" if num else None))
+        out.append({"label": label, "numeric": num,
+                    "panel": panel, "source": r["source"]})
+    return out
+
+
+def _axis_props_from_kmds(kmds: dict) -> dict:
+    """Return {fig_key: {"x": {"unit", "quantity"},
+                          "y": {"unit", "quantity"}}}.
+
+    `fig_key` is BOTH the 1-based positional index (int) AND the KMDS
+    `figure local id` (string). The caller falls back to positional when
+    the pulled dataframe's fig number doesn't line up with a local id,
+    which is often the case (wpd-auto fig 4 ↔ KMDS figures[0] when the
+    paper's Fig. 4 was the only one extracted).
+
+    `axis.unit` is flattened when KMDS gives it as a dict like
+    `{"term": "deg"}` (see ald_db._flatten_unit).
+    """
+    import ald_db as _ald_c
+    out = {}
+    figs = _ald_c._find_figures(kmds or {})
+
+    def _flatten(x):
+        if isinstance(x, dict):
+            return (x.get("term") or x.get("symbol") or x.get("name")
+                    or x.get("label") or None)
+        return x
+
+    def _as_int_key(s):
+        if s is None:
+            return None
+        try:
+            return int(str(s).strip())
+        except (TypeError, ValueError):
+            m = _re_axis.search(r"(\d+)", str(s))
+            return int(m.group(1)) if m else None
+
+    import re as _re_axis
+    for i, fig in enumerate(figs, start=1):
+        if not isinstance(fig, dict):
+            continue
+        graphs = fig.get("graphs") or []
+        if not graphs or not isinstance(graphs[0], dict):
+            continue
+        g = graphs[0]
+        rec = {"x": {"unit": None, "quantity": None},
+               "y": {"unit": None, "quantity": None}}
+        for a in g.get("axes") or []:
+            if not isinstance(a, dict):
+                continue
+            kind = str(a.get("axis") or "").lower()
+            if kind not in ("x", "y"):
+                continue
+            us = a.get("unit_sources") or {}
+            unit = (_flatten(a.get("unit"))
+                    or us.get("axis_label")
+                    or us.get("caption")
+                    or us.get("body"))
+            q = _flatten(a.get("quantity"))
+            rec[kind] = {"unit": unit, "quantity": q}
+        # Key under both positional and the figure's local id, and also
+        # any numeric suffix of that id ("Fig. 4" / "fig4" → 4) so a
+        # pulled fig=4 matches either path.
+        out[i] = rec
+        fid = fig.get("figure local id") or fig.get("figure_local_id")
+        if fid:
+            out[str(fid)] = rec
+            num = _as_int_key(fid)
+            if num is not None and num not in out:
+                out[num] = rec
+    return out
 
 
 def _axis_units_from_kmds(kmds: dict) -> dict:
@@ -4331,6 +5368,9 @@ def _render_unit_sources_table(kmds: dict, title_suffix: str = "") -> None:
     st.dataframe(df_u, use_container_width=True, hide_index=True, height=260)
 
     # ── Legend marker inspection (graph.sample_markers) ──
+    # Only render rows that actually carry a marker entry; placeholder
+    # "(未抽出)" rows were pure noise. If every graph is empty (common
+    # when the AI skipped marker extraction), skip the whole section.
     marker_rows = []
     for fi, fig in enumerate(figures, start=1):
         if not isinstance(fig, dict):
@@ -4340,15 +5380,7 @@ def _render_unit_sources_table(kmds: dict, title_suffix: str = "") -> None:
             if not isinstance(g, dict):
                 continue
             gid = g.get("graph local id") or f"g{gi}"
-            samp_markers = g.get("sample_markers") or []
-            if not samp_markers:
-                marker_rows.append({
-                    "fig": fid, "graph": gid,
-                    "sample": "(未抽出)",
-                    "color": "", "shape": "", "line_style": "",
-                })
-                continue
-            for m in samp_markers:
+            for m in (g.get("sample_markers") or []):
                 if not isinstance(m, dict):
                     continue
                 marker_rows.append({
@@ -4358,21 +5390,22 @@ def _render_unit_sources_table(kmds: dict, title_suffix: str = "") -> None:
                     "shape": m.get("shape") or "",
                     "line_style": m.get("line_style") or "",
                 })
-    st.markdown("#### 🎨 グラフごとの凡例マーカー (sample_markers)")
-    st.caption(
-        "KMDS `graph.sample_markers[]` から転記。空欄が多い場合は再抽出 "
-        "or プロンプト強化を検討。wpd-auto 登録時の自動サンプル割当に使われる。"
-    )
-    df_m = _pd_u.DataFrame(marker_rows)
-    # Render color column as a colored swatch via HTML (non-interactive table)
-    def _fmt_color_html(c):
-        if not c:
-            return ""
-        return (f"<span style='display:inline-block;width:14px;height:14px;"
-                f"border:1px solid #888;border-radius:2px;"
-                f"background:{c};vertical-align:middle;margin-right:4px'>"
-                f"</span><code>{c}</code>")
-    if not df_m.empty:
+    if marker_rows:
+        st.markdown("#### 🎨 グラフごとの凡例マーカー (sample_markers)")
+        st.caption(
+            "KMDS `graph.sample_markers[]` から転記。wpd-auto 登録時の "
+            "自動サンプル割当に使われる。"
+        )
+        df_m = _pd_u.DataFrame(marker_rows)
+
+        def _fmt_color_html(c):
+            if not c:
+                return ""
+            return (f"<span style='display:inline-block;width:14px;"
+                    f"height:14px;border:1px solid #888;"
+                    f"border-radius:2px;background:{c};"
+                    f"vertical-align:middle;margin-right:4px'></span>"
+                    f"<code>{c}</code>")
         df_m["color"] = df_m["color"].map(_fmt_color_html)
         st.markdown(
             df_m.to_html(escape=False, index=False),
@@ -4473,191 +5506,6 @@ def _cleanup_orphans_for_paper(conn, paper_doi: str) -> dict:
     return {"deleted_measurements": n_meas, "deleted_points": n_pts}
 
 
-def _build_sd_zip_for_fig(conn, paper_doi: str, fig: int) -> tuple[bytes, dict]:
-    """Package all curve_points of one (paper, fig) into a StarryDigitizer
-    project.zip. Returns (zip_bytes, meta).
-
-    - Dataset name = "{sample_local_id}::{series_label}" so the round-trip
-      back to DB keys works.
-    - Axis calibration is synthesized from data bounds mapped to image
-      corners; re-saved axes are honored on re-upload.
-    - If no figure_image is stored, a blank 1000x800 PNG is used so the
-      StarryDigitizer canvas still renders.
-    """
-    import io as _io
-    import json as _j
-    import zipfile as _zf
-    import datetime as _dt
-
-    pts_df = conn.execute("""
-        SELECT sample_local_id, series_label, point_order, x, y
-        FROM curve_points
-        WHERE paper_doi = ? AND fig = ?
-        ORDER BY sample_local_id, series_label, point_order
-    """, (paper_doi, int(fig))).fetchdf()
-    if pts_df.empty:
-        raise ValueError(f"no curve_points for fig #{fig}")
-
-    img_row = conn.execute("""
-        SELECT figure_image FROM measurements
-        WHERE paper_doi = ? AND fig = ? AND figure_image IS NOT NULL
-        LIMIT 1
-    """, (paper_doi, int(fig))).fetchone()
-    img_bytes = img_row[0] if img_row else None
-    if img_bytes:
-        import numpy as _np
-        arr = _np.frombuffer(img_bytes, dtype=_np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        H, W = img.shape[:2]
-        png_bytes = img_bytes
-    else:
-        H, W = 800, 1000
-        import numpy as _np
-        img = (_np.ones((H, W, 3), dtype=_np.uint8) * 255)
-        ok, buf = cv2.imencode(".png", img)
-        png_bytes = buf.tobytes() if ok else b""
-
-    # Axis: map data min/max (with 10% margin) to image corners.
-    xs = pts_df["x"].astype(float)
-    ys = pts_df["y"].astype(float)
-    xmin, xmax = float(xs.min()), float(xs.max())
-    ymin, ymax = float(ys.min()), float(ys.max())
-    xr = (xmax - xmin) or 1.0
-    yr = (ymax - ymin) or 1.0
-    xmin -= 0.1 * xr; xmax += 0.1 * xr
-    ymin -= 0.1 * yr; ymax += 0.1 * yr
-
-    def _to_px(x: float, y: float) -> tuple[float, float]:
-        xPx = (x - xmin) / (xmax - xmin) * W
-        yPx = H - (y - ymin) / (ymax - ymin) * H
-        return xPx, yPx
-
-    axis_set = {
-        "id": 1, "name": "XY Axes 1",
-        "x1": {"name": "x1", "value": xmin,
-               "coord": {"xPx": 0.0, "yPx": float(H)}},
-        "x2": {"name": "x2", "value": xmax,
-               "coord": {"xPx": float(W), "yPx": float(H)}},
-        "y1": {"name": "y1", "value": ymin,
-               "coord": {"xPx": 0.0, "yPx": float(H)}},
-        "y2": {"name": "y2", "value": ymax,
-               "coord": {"xPx": 0.0, "yPx": 0.0}},
-        "xIsLogScale": False, "yIsLogScale": False,
-        "considerGraphTilt": False, "pointMode": 0, "isVisible": True,
-    }
-
-    datasets = [{
-        "id": 1, "name": "dataset 1", "axisSetId": 1,
-        "points": [], "visiblePointIds": [], "manuallyAddedPointIds": [],
-    }]
-    groups = pts_df.groupby(["sample_local_id", "series_label"], sort=False)
-    for ds_idx, ((sid, label), grp) in enumerate(groups, start=2):
-        pts = []
-        vis = []
-        for pt_idx, row in enumerate(grp.itertuples(), start=1):
-            xPx, yPx = _to_px(float(row.x), float(row.y))
-            pts.append({"id": pt_idx, "xPx": xPx, "yPx": yPx})
-            vis.append(pt_idx)
-        datasets.append({
-            "id": ds_idx,
-            "name": f"{sid}::{label}",
-            "axisSetId": 1,
-            "points": pts,
-            "visiblePointIds": vis,
-            "manuallyAddedPointIds": [],
-        })
-
-    ts = _dt.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-    project = {
-        "version": "1.11.2", "timestamp": ts,
-        "axisSets": [axis_set], "activeAxisSetId": 1,
-        "datasets": datasets, "activeDatasetId": len(datasets),
-        "canvasHandler": {"scale": 1.0, "manualMode": 0},
-    }
-
-    buf = _io.BytesIO()
-    with _zf.ZipFile(buf, "w", _zf.ZIP_DEFLATED) as zf:
-        zf.writestr("image.png", png_bytes)
-        zf.writestr("project.json",
-                    _j.dumps(project, indent=2, ensure_ascii=False).encode("utf-8"))
-    buf.seek(0)
-    return buf.getvalue(), {"n_series": len(datasets) - 1, "n_points": len(pts_df)}
-
-
-def _apply_sd_zip_to_db(conn, paper_doi: str, fig: int, zip_bytes: bytes) -> dict:
-    """Read a StarryDigitizer project.zip exported from the browser and
-    write the edited points back to curve_points. Updates `edited_by_user`
-    on every measurement row that was touched.
-    """
-    import io as _io
-    import json as _j
-    import zipfile as _zf
-
-    with _zf.ZipFile(_io.BytesIO(zip_bytes)) as zf:
-        with zf.open("project.json") as f:
-            project = _j.loads(f.read().decode("utf-8"))
-
-    axis_sets = project.get("axisSets") or []
-    if not axis_sets:
-        raise ValueError("project.json has no axisSets")
-    ax = axis_sets[0]
-    x1_px, x1_py = ax["x1"]["coord"]["xPx"], ax["x1"]["coord"]["yPx"]
-    x2_px, x2_py = ax["x2"]["coord"]["xPx"], ax["x2"]["coord"]["yPx"]
-    y1_px, y1_py = ax["y1"]["coord"]["xPx"], ax["y1"]["coord"]["yPx"]
-    y2_px, y2_py = ax["y2"]["coord"]["xPx"], ax["y2"]["coord"]["yPx"]
-    x1v, x2v = float(ax["x1"]["value"]), float(ax["x2"]["value"])
-    y1v, y2v = float(ax["y1"]["value"]), float(ax["y2"]["value"])
-
-    # Our ZIPs use axis-aligned corners, so the 1-D linear maps along the
-    # x and y pixel axes are sufficient. (Tilted calibrations from the
-    # user would need a 2x2 inverse; we only read the diagonal case.)
-    dx_px = (x2_px - x1_px) or 1.0
-    dy_px = (y2_py - y1_py) or 1.0
-
-    def _from_px(xPx: float, yPx: float) -> tuple[float, float]:
-        tx = (xPx - x1_px) / dx_px
-        ty = (yPx - y1_py) / dy_px
-        return x1v + tx * (x2v - x1v), y1v + ty * (y2v - y1v)
-
-    touched_keys = []
-    total_pts = 0
-    for ds in project.get("datasets") or []:
-        name = str(ds.get("name") or "")
-        if name == "dataset 1" or "::" not in name:
-            continue
-        sid, _, label = name.partition("::")
-        pts = ds.get("points") or []
-        conn.execute("""
-            DELETE FROM curve_points
-            WHERE paper_doi = ? AND sample_local_id = ?
-              AND fig = ? AND series_label = ?
-        """, (paper_doi, sid, int(fig), label))
-        # Sort by data-space x so point_order is monotonic; StarryDigitizer
-        # otherwise returns points in drag order.
-        data_pts = []
-        for p in pts:
-            x_val, y_val = _from_px(float(p["xPx"]), float(p["yPx"]))
-            data_pts.append((x_val, y_val))
-        data_pts.sort(key=lambda p: p[0])
-        for i, (x_val, y_val) in enumerate(data_pts):
-            conn.execute("""
-                INSERT INTO curve_points
-                  (paper_doi, sample_local_id, fig, series_label,
-                   point_order, x, y)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (paper_doi, sid, int(fig), label, i, x_val, y_val))
-        conn.execute("""
-            UPDATE measurements
-            SET n_points = ?, edited_by_user = TRUE, ingested_at = now()
-            WHERE paper_doi = ? AND sample_local_id = ?
-              AND fig = ? AND series_label = ?
-        """, (len(data_pts), paper_doi, sid, int(fig), label))
-        touched_keys.append((sid, label))
-        total_pts += len(data_pts)
-
-    return {"series_updated": len(touched_keys), "points_written": total_pts}
-
-
 def data_browser_tab():
     """📊 Local accumulator browser — papers / samples / cross-paper plot."""
     st.subheader("📊 データブラウザ (蓄積された論文)")
@@ -4668,6 +5516,43 @@ def data_browser_tab():
     except Exception as e:
         st.error(f"DB 接続失敗: {e}")
         return
+
+    # ── Audit log (append-only, read-only view) ──────────────────────
+    # Shows who did what and when. Independent from the per-paper
+    # browser below so blocked / failed events (no paper row) still
+    # surface. Hidden by default — most of the time the curator only
+    # wants the paper view.
+    with st.expander("🧾 作業ログ (extraction_log)", expanded=False):
+        try:
+            log_df = conn.execute(
+                "SELECT ts, user, action, doi, license_status, "
+                "provider, model, pdf_name, details "
+                "FROM extraction_log ORDER BY ts DESC LIMIT 500"
+            ).fetchdf()
+        except Exception as e:
+            st.caption(f"log read failed: {type(e).__name__}: {e}")
+            log_df = None
+        if log_df is not None and not log_df.empty:
+            _col1, _col2, _col3 = st.columns(3)
+            _col1.metric("rows (直近 500)", len(log_df))
+            _col2.metric("users",
+                          int(log_df["user"].nunique()))
+            _col3.metric("blocked",
+                          int((log_df["action"] == "license_blocked").sum()))
+            st.dataframe(
+                log_df,
+                use_container_width=True,
+                hide_index=True,
+                height=360,
+            )
+            st.download_button(
+                ":material/download: ログ CSV",
+                data=log_df.to_csv(index=False).encode("utf-8"),
+                file_name=f"figharvest_log_{_current_user()}.csv",
+                mime="text/csv",
+            )
+        else:
+            st.caption("まだ記録がありません。")
 
     try:
         papers_df = conn.execute("""
@@ -4802,131 +5687,6 @@ def data_browser_tab():
             except Exception:
                 pass
 
-            # ── Point editing via StarryDigitizer (new-tab workflow) ──
-            st.markdown("#### 🖊️ 点を編集")
-            st.caption(
-                "1. 下のボタンで ZIP をダウンロード → "
-                "2. [StarryDigitizer](https://starry-digitizer.vercel.app/) "
-                "を新タブで開き、左サイドバーの **Project 横の 📁 アイコン** "
-                "をクリックして ZIP を選択（※ページ背景へのドラッグは画像扱い "
-                "になるので NG）→ 3. 点を編集 → **💾 Save** アイコンで ZIP "
-                "をダウンロード → 4. ダウンロードされた ZIP を下のアップローダに投入"
-            )
-            try:
-                zbytes, zmeta = _build_sd_zip_for_fig(conn, paper_pick, fig_pick)
-                ec1, ec2 = st.columns([1, 1])
-                with ec1:
-                    st.download_button(
-                        f"⬇️ fig #{fig_pick} 編集用 ZIP",
-                        data=zbytes,
-                        file_name=f"edit_fig{fig_pick}_{paper_pick.replace('/','_')}.zip",
-                        mime="application/zip",
-                        key=f"db_browser_edit_dl_{paper_pick}_{fig_pick}",
-                        use_container_width=True,
-                    )
-                    st.caption(
-                        f"{zmeta['n_series']} 系列 / {zmeta['n_points']} 点 "
-                        "(軸は data 範囲→画像 corners の自動マップ)"
-                    )
-                with ec2:
-                    st.link_button(
-                        "🔗 StarryDigitizer を開く",
-                        "https://starry-digitizer.vercel.app/",
-                        use_container_width=True,
-                    )
-            except Exception as e:
-                st.error(f"編集用 ZIP の生成に失敗: {type(e).__name__}: {e}")
-
-            up_key = f"db_browser_edit_up_{paper_pick}_{fig_pick}"
-            uploaded = st.file_uploader(
-                "⬆️ 編集済み ZIP を取り込む",
-                type=["zip"],
-                key=up_key,
-                help="StarryDigitizer で保存した ZIP をドロップすると、"
-                     "選択中の fig の curve_points が上書きされ、"
-                     "手修正済み (edited_by_user) としてマークされます。",
-            )
-            if uploaded is not None:
-                # Only process once per upload; use a session-state marker.
-                marker_key = f"{up_key}_processed"
-                if st.session_state.get(marker_key) != uploaded.file_id:
-                    try:
-                        summary = _apply_sd_zip_to_db(
-                            conn, paper_pick, int(fig_pick),
-                            uploaded.getvalue(),
-                        )
-                        st.success(
-                            f"✅ {summary['series_updated']} 系列 / "
-                            f"{summary['points_written']} 点を上書き保存しました "
-                            "(🔒 手修正済みとしてマーク)"
-                        )
-                        st.session_state[marker_key] = uploaded.file_id
-                    except Exception as e:
-                        st.error(f"取り込み失敗: {type(e).__name__}: {e}")
-
-    st.divider()
-    st.markdown("### 横断プロット (プロパティペア別)")
-    pair_df = conn.execute("""
-        SELECT prop_x, unit_x, prop_y, unit_y, COUNT(*) AS n_series
-        FROM measurements
-        WHERE prop_x IS NOT NULL AND prop_y IS NOT NULL
-        GROUP BY prop_x, unit_x, prop_y, unit_y
-        ORDER BY n_series DESC
-    """).fetchdf()
-    if pair_df.empty:
-        st.caption("prop_x / prop_y が入った measurement がまだ無い "
-                   "(KMDS に axes 情報が無い論文のみ)")
-    else:
-        pair_labels = [
-            f"{r.prop_x} [{r.unit_x or '—'}] vs "
-            f"{r.prop_y} [{r.unit_y or '—'}] ({r.n_series})"
-            for r in pair_df.itertuples()
-        ]
-        pick = st.selectbox(
-            "プロパティペア", options=list(range(len(pair_labels))),
-            format_func=lambda i: pair_labels[i], key="db_browser_pair_pick",
-        )
-        row = pair_df.iloc[pick]
-        pts = conn.execute("""
-            SELECT m.paper_doi, m.sample_local_id, m.fig, m.series_label,
-                   cp.x, cp.y
-            FROM measurements m
-            JOIN curve_points cp USING (paper_doi, sample_local_id,
-                                        fig, series_label)
-            WHERE m.prop_x = ? AND (m.unit_x IS NULL OR m.unit_x = ?)
-              AND m.prop_y = ? AND (m.unit_y IS NULL OR m.unit_y = ?)
-            ORDER BY m.paper_doi, m.fig, m.series_label, cp.point_order
-        """, (row.prop_x, row.unit_x, row.prop_y, row.unit_y)).fetchdf()
-        if pts.empty:
-            st.caption("点がありません。")
-        else:
-            try:
-                import plotly.graph_objects as _go
-                figx = _go.Figure()
-                for (doi, fig_no, label), grp in pts.groupby(
-                        ["paper_doi", "fig", "series_label"]):
-                    figx.add_trace(_go.Scatter(
-                        x=grp["x"], y=grp["y"],
-                        mode="lines+markers",
-                        name=f"{doi[:18]}.../fig{fig_no}/{label}"[:50],
-                        marker=dict(size=4),
-                        line=dict(width=1),
-                    ))
-                figx.update_layout(
-                    xaxis_title=f"{row.prop_x} [{row.unit_x or '—'}]",
-                    yaxis_title=f"{row.prop_y} [{row.unit_y or '—'}]",
-                    height=550,
-                    margin=dict(l=0, r=0, t=10, b=0),
-                    showlegend=(pts['paper_doi'].nunique() <= 20),
-                )
-                st.plotly_chart(figx, use_container_width=True)
-                st.caption(
-                    f"{pts['paper_doi'].nunique()} 論文 / "
-                    f"{len(pts):,} 点"
-                )
-            except Exception as e:
-                st.error(f"plot 失敗: {e}")
-
     conn.close()
 
 
@@ -4996,23 +5756,45 @@ def _ai_kmds_extraction_section(ss):
             consent = True
         elif _status in ("oa_other", "oa_restricted",
                           "elsevier_tdm", "closed", "unknown", "error"):
-            _color_fn = (st.warning if _status in (
-                "oa_other", "oa_restricted", "elsevier_tdm", "unknown")
-                         else st.error)
-            _icon = "⚠️" if _status != "closed" else "🚫"
-            _color_fn(
+            # Hard block: only CC BY / CC0 proceed. Previously we showed
+            # a "I understand" checkbox and let the curator pass closed
+            # papers through under their own responsibility, but the
+            # team policy is now OA-only — confidentiality risk from
+            # sending closed PDFs to a commercial LLM is not worth it.
+            _icon = ("🚫" if _status in ("closed", "elsevier_tdm")
+                     else "⚠️")
+            st.error(
                 f"{_icon} **{_reason}**\n\n"
                 + (f"出版社: {_pub}\n\n" if _pub else "")
                 + (f"タイトル: _{_title}..._\n\n" if _title else "")
-                + "商用 LLM への送信前に、研究室 / 出版社契約 / TDM 権限で "
-                  "問題ないか**ご自身で確認**してください。"
+                + "**OA (CC BY / CC0) ではないため、商用 LLM への送信は "
+                  "ブロックされます。**  \n"
+                + "- 著者 preprint が arXiv にあれば Scopus Filter の "
+                  "arXiv fallback で探せます  \n"
+                + "- 同じタイトルで別ソース (sciengine.com 等) に "
+                  "OA 版がある場合は、その DOI で再試行してください  \n"
+                + "- CrossRef の判定が誤っていると思う場合は DOI を "
+                  "手動で修正してください"
             )
-            consent = st.checkbox(
-                "上記ライセンス条件を確認した上で、自己責任で商用 LLM API に "
-                "送信することに同意します",
-                key=f"_kmds_license_consent_{doi_input or 'nodoi'}",
-                value=False,
-            )
+            consent = False
+            # Log once per (doi, status) combination so a curator who
+            # idly leaves the page open doesn't spam the audit table
+            # on every Streamlit re-render.
+            _blk_key = f"{doi_input}|{_status}"
+            _blk_seen = ss.setdefault("_license_block_logged", set())
+            if _blk_key not in _blk_seen:
+                _blk_seen.add(_blk_key)
+                try:
+                    import ald_db as _ald_log
+                    _ald_log.log_action(
+                        _user_db_path(), user=_current_user(),
+                        action="license_blocked",
+                        doi=(doi_input or None), license_status=_status,
+                        details={"publisher": _pub, "title": _title,
+                                  "reason": _reason},
+                    )
+                except Exception:
+                    pass
         else:
             consent = False
         if _lurl:
@@ -5250,18 +6032,28 @@ def _ai_kmds_extraction_section(ss):
                 except (KeyError, IndexError):
                     raise RuntimeError(f"予期しないレスポンス: {str(data)[:500]}")
 
-            else:  # Claude
+            else:  # Claude (streaming SSE)
                 prog.progress(0.3, text=f"{model} で抽出中… (PDF {len(pdf_bytes_ai)/1024:.0f}KB)")
                 pdf_b64 = _b64g.b64encode(pdf_bytes_ai).decode("ascii")
                 url = "https://api.anthropic.com/v1/messages"
+                # Stream the response so the TCP connection stays active
+                # with incremental SSE events — otherwise long (60-180s)
+                # Claude generations go silent on the wire and corporate
+                # proxies (NIMS proxyout.nims.go.jp:8888) kill the idle
+                # tunnel with ECONNRESET. 128K extended-output beta is
+                # kept because panel-heavy papers (9+ panels) routinely
+                # need 20-40K output tokens.
                 headers = {
                     "x-api-key": api_key,
                     "anthropic-version": "2023-06-01",
+                    "anthropic-beta": "output-128k-2025-02-19",
                     "content-type": "application/json",
+                    "accept": "text/event-stream",
                 }
                 body = {
                     "model": model,
-                    "max_tokens": 16000,
+                    "max_tokens": 64000,
+                    "stream": True,
                     "messages": [{
                         "role": "user",
                         "content": [
@@ -5273,22 +6065,118 @@ def _ai_kmds_extraction_section(ss):
                         ],
                     }],
                 }
-                r = None
-                for attempt in range(3):
-                    r = _rq.post(url, headers=headers, json=body, timeout=600)
-                    if r.status_code not in (429, 503, 529):
+
+                def _consume_stream(resp) -> tuple:
+                    """Parse Anthropic SSE → (concatenated_text, stop_reason,
+                    output_tokens). Raises on error events."""
+                    import json as _js
+                    pieces = []
+                    stop_reason = None
+                    out_tokens = None
+                    last_prog_update = _tg.time()
+                    for line in resp.iter_lines(decode_unicode=True):
+                        if not line or not line.startswith("data:"):
+                            continue
+                        payload = line[5:].strip()
+                        if not payload:
+                            continue
+                        try:
+                            ev = _js.loads(payload)
+                        except Exception:
+                            continue
+                        etype = ev.get("type")
+                        if etype == "content_block_delta":
+                            delta = ev.get("delta") or {}
+                            if delta.get("type") == "text_delta":
+                                pieces.append(delta.get("text") or "")
+                                # Throttle progress updates (otherwise
+                                # Streamlit re-renders on every chunk and
+                                # the UI thrashes).
+                                _now = _tg.time()
+                                if _now - last_prog_update > 1.0:
+                                    _chars = sum(len(p) for p in pieces)
+                                    prog.progress(
+                                        0.5,
+                                        text=(f"{model} で抽出中… "
+                                              f"({_chars/1024:.1f}KB 受信)"),
+                                    )
+                                    last_prog_update = _now
+                        elif etype == "message_delta":
+                            d = ev.get("delta") or {}
+                            if d.get("stop_reason"):
+                                stop_reason = d["stop_reason"]
+                            u = ev.get("usage") or {}
+                            if u.get("output_tokens"):
+                                out_tokens = u["output_tokens"]
+                        elif etype == "error":
+                            err = ev.get("error") or {}
+                            raise RuntimeError(
+                                f"stream error: {err.get('type')}: "
+                                f"{err.get('message')}"
+                            )
+                    return "".join(pieces), stop_reason, out_tokens
+
+                # Retry on rate-limits AND TCP-level resets both before
+                # and during the stream (big PDF + NIMS proxy occasionally
+                # kills the tunnel mid-generation).
+                raw_out = None
+                stop_reason = None
+                out_tokens = None
+                _last_conn_err = None
+                for attempt in range(4):
+                    try:
+                        r = _rq.post(url, headers=headers, json=body,
+                                     timeout=600, stream=True)
+                        if r.status_code in (429, 503, 529):
+                            r.close()
+                            wait = 20 * (2 ** attempt)
+                            prog.progress(0.3,
+                                text=f"レート/過負荷 ({r.status_code})、"
+                                     f"{wait}s 待って再試行…")
+                            _tg.sleep(wait)
+                            continue
+                        if r.status_code != 200:
+                            # Retry once without 128K beta on 400/403/404
+                            # in case the account isn't opted in.
+                            err_body = r.text[:500]
+                            r.close()
+                            if ("anthropic-beta" in headers
+                                    and r.status_code in (400, 403, 404)):
+                                headers.pop("anthropic-beta", None)
+                                body["max_tokens"] = 32000
+                                continue
+                            raise RuntimeError(
+                                f"HTTP {r.status_code}: {err_body}")
+                        raw_out, stop_reason, out_tokens = _consume_stream(r)
                         break
-                    wait = 20 * (2 ** attempt)
-                    prog.progress(0.3,
-                        text=f"レート/過負荷 ({r.status_code})、{wait}s 待って再試行…")
-                    _tg.sleep(wait)
-                if r.status_code != 200:
-                    raise RuntimeError(f"HTTP {r.status_code}: {r.text[:500]}")
-                data = r.json()
-                try:
-                    raw_out = data["content"][0]["text"]
-                except (KeyError, IndexError):
-                    raise RuntimeError(f"予期しないレスポンス: {str(data)[:500]}")
+                    except (_rq.exceptions.ConnectionError,
+                            _rq.exceptions.ChunkedEncodingError,
+                            _rq.exceptions.ReadTimeout) as _ce:
+                        _last_conn_err = _ce
+                        wait = 20 * (2 ** attempt)
+                        prog.progress(0.3,
+                            text=f"接続切断 ({type(_ce).__name__})、"
+                                 f"{wait}s 待って再試行 "
+                                 f"(attempt {attempt+1}/4)…")
+                        _tg.sleep(wait)
+                        continue
+                if raw_out is None:
+                    raise RuntimeError(
+                        f"接続再試行 4 回全失敗: "
+                        f"{type(_last_conn_err).__name__}: {_last_conn_err}"
+                        if _last_conn_err else
+                        "ストリーム取得失敗 (詳細不明)"
+                    )
+                if stop_reason == "max_tokens":
+                    st.warning(
+                        f"⚠️ Claude が max_tokens 上限 "
+                        f"({body['max_tokens']}, 使用 {out_tokens}) に達し、"
+                        f"応答が途中で打ち切られました。この後 JSON パース "
+                        f"失敗します。PDF を分割するか、プロンプトを "
+                        f"縮約してください。"
+                    )
+                ss["paper_ai_stop_reason"] = stop_reason
+                ss["paper_ai_output_tokens"] = out_tokens
 
             elapsed_ai = _tg.time() - t0
             prog.progress(1.0, text=f"完了 ({elapsed_ai:.1f}s)")
@@ -5296,8 +6184,39 @@ def _ai_kmds_extraction_section(ss):
             ss["paper_ai_elapsed"] = elapsed_ai
             ss["paper_ai_provider_used"] = provider
             ss["paper_ai_model_used"] = model
+            # Persist KMDS result keyed by PDF hash so the next reload
+            # finds the extraction already done.
+            _save_session_cache(ss, ss.get("paper_wpda_pdf_bytes", b""))
+            try:
+                import ald_db as _ald_log
+                _ald_log.log_action(
+                    _user_db_path(), user=_current_user(),
+                    action="ai_extract_ok",
+                    doi=(doi_input or None), license_status=_status,
+                    provider=provider, model=model,
+                    pdf_name=pdf_name_ai,
+                    pdf_hash=_pdf_hash(pdf_bytes_ai),
+                    details={"elapsed_s": round(elapsed_ai, 2),
+                              "output_tokens": ss.get("paper_ai_output_tokens"),
+                              "stop_reason": ss.get("paper_ai_stop_reason")},
+                )
+            except Exception:
+                pass
         except Exception as e:
             st.error(f"失敗: {type(e).__name__}: {e}")
+            try:
+                import ald_db as _ald_log
+                _ald_log.log_action(
+                    _user_db_path(), user=_current_user(),
+                    action="ai_extract_fail",
+                    doi=(doi_input or None), license_status=_status,
+                    provider=provider, model=model,
+                    pdf_name=pdf_name_ai,
+                    pdf_hash=_pdf_hash(pdf_bytes_ai),
+                    details={"error": f"{type(e).__name__}: {str(e)[:200]}"},
+                )
+            except Exception:
+                pass
 
     if "paper_ai_raw" in ss:
         st.success(
@@ -5306,13 +6225,16 @@ def _ai_kmds_extraction_section(ss):
             f"(所要 {ss.get('paper_ai_elapsed', 0):.1f}s)"
         )
 
-    # Textarea (editable) + validation + section tabs — unchanged behaviour.
+    # Editable textarea showing the raw extracted JSON. Users can also
+    # paste a JSON they got from somewhere else and the downstream UI
+    # (review, DB ingest, Section 5 overlay) will pick it up.
     kmds_json_text = st.text_area(
-        "抽出結果 JSON (Gemini / Claude / 貼付どれでも)",
+        "抽出結果 JSON",
         value=ss.get("paper_ai_raw", ""),
         height=200,
         key="paper_claudeproj_json_text",
         placeholder='{\n  "metadata": {...},\n  "materials": [...]\n}',
+        help="AI 抽出結果がここに入ります。手持ちの JSON を貼り付けることもできます。",
     )
     if kmds_json_text.strip():
         import json as _j
@@ -5321,6 +6243,9 @@ def _ai_kmds_extraction_section(ss):
             parsed_kmds = _j.loads(kmds_json_text)
         except Exception as e:
             st.error(f"JSON パース失敗: {e}")
+        # Auto-save whenever the textarea round-trips (user paste,
+        # Streamlit's text_area writes to session_state automatically).
+        _save_session_cache(ss, ss.get("paper_wpda_pdf_bytes", b""))
         if parsed_kmds is not None:
             st.download_button(
                 "⬇️ JSON をダウンロード",
@@ -5330,6 +6255,170 @@ def _ai_kmds_extraction_section(ss):
                 mime="application/json",
                 key="paper_claudeproj_dl",
             )
+
+
+def _wrap_for_kmds_viewer(data: dict) -> dict:
+    """Normalize the extraction JSON so kmds_viewer.html can render it.
+
+    The viewer expects the KMDS-ish layout `{metadata: {publication: {...}},
+    materials: [...]}`. When the AI returns the newer flat publication_extension
+    shape (top-level DOI / title / samples), synthesize a thin wrapper and
+    deduplicate sample.components[] into a materials[] list for the overview.
+    """
+    if not isinstance(data, dict):
+        return data
+    if data.get("metadata") and isinstance(data["metadata"], dict) \
+            and data["metadata"].get("publication"):
+        return data
+    if "DOI" in data or "title" in data or "authors" in data:
+        materials = list(data.get("materials") or [])
+        if not materials:
+            seen: dict = {}
+            order: list = []
+            for sm in (data.get("samples") or []):
+                if not isinstance(sm, dict):
+                    continue
+                for c in (sm.get("components") or []):
+                    if not isinstance(c, dict):
+                        continue
+                    key = str(c.get("name") or "").strip()
+                    if not key:
+                        continue
+                    if key not in seen:
+                        seen[key] = {
+                            "id": f"m-{len(order)+1:03d}",
+                            "name": c.get("name"),
+                            "description": c.get("description"),
+                            "role": c.get("role"),
+                            "references": c.get("references"),
+                            "used_in_samples": [],
+                        }
+                        order.append(key)
+                    sid = sm.get("sample local id") or sm.get("name")
+                    if sid:
+                        seen[key]["used_in_samples"].append(sid)
+            materials = [seen[k] for k in order]
+        return {
+            "metadata": {
+                "data name": (data.get("title") or "")[:80] or None,
+                "data classification": None,
+                "data generation date": None,
+                "data source": data.get("DOI"),
+                "contributor": None,
+                "keywords": (data.get("author keywords")
+                             or data.get("keywords")),
+                "embargo": None,
+                "rights": None,
+                "publication": data,
+            },
+            "materials": materials,
+            "system": data.get("system"),
+        }
+    return data
+
+
+def _annotate_graph_panel_names(data: dict) -> dict:
+    """Backfill `graph name` with the paper's panel label (Fig. 4a / 4b /…).
+
+    Older extractions (and sloppier models) write generic `graph local id`
+    values like `g-004` which then surface in the viewer pills. Here we
+    walk the figures and, when `graph name` is missing or generic, derive
+    a human name from:
+
+      1. the figure's local id (e.g. "Fig. 4") +
+      2. the first "(X)" / "Panel (X)" / "panel X" letter we find in
+         `graph.description` / `graph.structure` / `graph local id`.
+
+    Idempotent — if `graph name` is already something meaningful
+    (contains "Fig" or starts with a non-"g-" letter) we leave it alone.
+    """
+    import re as _re_g
+    if not isinstance(data, dict):
+        return data
+    pub = (data.get("metadata") or {}).get("publication") or {}
+    figures = pub.get("figures") or data.get("figures") or []
+    for fig in figures:
+        if not isinstance(fig, dict):
+            continue
+        fid_raw = str(fig.get("figure local id") or "").strip()
+        # Match S?<digits> and strip leading zeros so "f-004" → "4",
+        # "fig-s003" → "S3", "Fig. 12" → "12".
+        fid_m = _re_g.search(r"(S?)0*(\d+)", fid_raw, flags=_re_g.IGNORECASE)
+        fig_num = (f"{fid_m.group(1).upper()}{fid_m.group(2)}"
+                   if fid_m else None)
+        graphs = fig.get("graphs") or []
+        letters = "abcdefghijklmnopqrstuvwxyz"
+        auto_i = 0
+        for g in graphs:
+            if not isinstance(g, dict):
+                continue
+            existing = str(g.get("graph name") or "").strip()
+            if existing and (existing.lower().startswith("fig")
+                             or not _re_g.match(r"^g[-_]?\d+$",
+                                                 existing.lower())):
+                continue
+            # Panel letter: look in description → structure → graph id.
+            panel = None
+            for src in (g.get("description"), g.get("structure"),
+                         g.get("graph local id")):
+                if not src:
+                    continue
+                s = str(src)
+                m = (_re_g.search(r"\(([a-z])\)", s, flags=_re_g.IGNORECASE)
+                     or _re_g.search(r"\bpanel\s+\(?([a-z])\)?",
+                                     s, flags=_re_g.IGNORECASE)
+                     or _re_g.search(r"Fig\.?\s*\d+\s*([a-z])\b",
+                                     s, flags=_re_g.IGNORECASE))
+                if m:
+                    panel = m.group(1).lower()
+                    break
+            # Positional fallback: single-graph figures get no letter,
+            # multi-graph figures step through a, b, c, … for consistency.
+            if panel is None and len(graphs) > 1:
+                panel = letters[auto_i] if auto_i < len(letters) else None
+            auto_i += 1
+            if fig_num and panel:
+                g["graph name"] = f"Fig. {fig_num}{panel}"
+            elif fig_num:
+                g["graph name"] = f"Fig. {fig_num}"
+    return data
+
+
+def _kmds_review_render(data: dict):
+    """Embed the standalone KMDS Paper Record Viewer with injected data.
+
+    Loads src/kmds_viewer.html every call so edits to the viewer are picked
+    up live. `window.KMDS_DATA` is set via an injected <script> tag so the
+    viewer's own `validateAndRender(...)` runs on DOMContentLoaded.
+    """
+    import streamlit.components.v1 as components
+    viewer_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "kmds_viewer.html",
+    )
+    if not os.path.exists(viewer_path):
+        st.error(f"KMDS viewer HTML not found at {viewer_path}")
+        return
+    with open(viewer_path, encoding="utf-8") as f:
+        html = f.read()
+
+    data = _wrap_for_kmds_viewer(data)
+    data = _annotate_graph_panel_names(data)
+    data_json = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    inject = (
+        "<script>\n"
+        "window.KMDS_DATA = " + data_json + ";\n"
+        "window.addEventListener('DOMContentLoaded', () => {\n"
+        "  try { validateAndRender(window.KMDS_DATA); } catch (e) {\n"
+        "    const b = document.getElementById('errorBox');\n"
+        "    if (b) { b.textContent = 'Auto-render failed: ' + e.message;\n"
+        "             b.classList.add('show'); }\n"
+        "  }\n"
+        "});\n"
+        "</script>\n</body>"
+    )
+    html = html.replace("</body>", inject, 1)
+    components.html(html, height=1600, scrolling=True)
 
 
 def vlm_kmds_tab():
@@ -5343,55 +6432,27 @@ def vlm_kmds_tab():
 
     st.divider()
 
-    # --- 3. Paper review (Starrydata-style) ---
-    st.subheader("📄 論文レビュー (KMDS)")
+    # --- Paper review (Starrydata-style KMDS viewer) ---
+    # File uploader + title override were removed; the uploader is still
+    # available in Advanced Tools → KMDS record viewer / editor.
     raw_json = ss.get("paper_claudeproj_json_text", "") or ""
-    data = None
     if raw_json.strip():
+        st.subheader("📄 論文レビュー")
         try:
-            data = json.loads(raw_json)
+            _kmds_review_render(json.loads(raw_json))
         except Exception as e:
-            st.warning(f"JSON パース失敗: {e}")
-    rec_upload = st.file_uploader(
-        "または KMDS JSON をアップロード", type=["json"],
-        key="kmds_review_upload",
-    )
-    if rec_upload is not None:
-        try:
-            data = json.loads(rec_upload.read().decode("utf-8"))
-        except Exception as e:
-            st.error(f"JSON パース失敗: {e}")
-    if data is not None:
-        # Allow manual title override (AI often fills data name instead of title).
-        pub = (data.get("metadata") or {}).get("publication") or {}
-        current_title = pub.get("title") or ""
-        title_override = st.text_input(
-            "タイトル上書き (AI が取れなかった場合ここに貼付)",
-            value=current_title,
-            key="kmds_title_override",
-            help="空だと data name フォールバック。正式タイトルを入れると "
-                 "Overview ヘッダーに反映されます。",
-        )
-        if title_override and title_override != current_title:
-            data.setdefault("metadata", {}).setdefault("publication", {})
-            data["metadata"]["publication"]["title"] = title_override
-        _kmds_review_render(data)
-    else:
-        st.info("上の「🚀 AI で抽出開始」を押すと、ここに Starrydata 風の "
-                "レビュー画面が出ます。")
+            st.warning(f"KMDS JSON パース失敗: {e}")
 
-    # ── 🧰 Advanced Tools (rarely needed, collapsed by default) ──
-    # Niche utilities kept available but moved out of the main flow so
-    # the tab reads top-to-bottom as "extract → review → done". Opens
-    # only if the curator explicitly clicks.
+    # ── KMDS vocabulary lookup (only advanced tool worth keeping) ──
+    # Lets the curator check in advance whether a property name is on
+    # the official KMDS vocabulary or will be created as an extension.
+    # Kept outside the Paper → wpd-auto flow but inside the KMDS tab
+    # so it's one click away.
     st.divider()
-    with st.expander("🧰 Advanced Tools", expanded=False):
-
-        # --- KMDS vocabulary matcher ---
-        st.markdown("#### KMDS vocabulary lookup")
+    with st.expander("🔍 KMDS 語彙チェック", expanded=False):
         st.caption(
-            "既知プロパティ名が KMDS 公式語彙にあるか / extension として追加 "
-            "されるかの事前確認。"
+            "既知プロパティ名が KMDS 公式語彙にあるか / extension として "
+            "追加されるかの事前確認。"
         )
         try:
             import kmds_vocab
@@ -5399,11 +6460,10 @@ def vlm_kmds_tab():
         except Exception as e:
             st.error(f"kmds_vocab unavailable: {e}")
             vocab_ok = False
-
         if vocab_ok:
             q = st.text_input(
-                "Look up a property name",
-                placeholder="e.g. Seebeck coefficient, Discharge capacity, Voltage",
+                "プロパティ名",
+                placeholder="e.g. Seebeck coefficient, Discharge capacity",
                 key="kmds_vocab_query",
             )
             if q.strip():
@@ -5412,79 +6472,16 @@ def vlm_kmds_tab():
                     is_ext = kmds_vocab.is_extension(match)
                     unit = kmds_vocab.unit_of(match) or "—"
                     icon = "🔵 extension" if is_ext else "✅ official"
-                    st.success(f"**{match}** ({icon}) · default unit: `{unit}`")
+                    st.success(
+                        f"**{match}** ({icon}) · default unit: `{unit}`")
                 else:
                     st.warning(
-                        f"'{q}' is not in the KMDS vocabulary. "
-                        "It would be created as an extension term on first use."
+                        f"'{q}' は KMDS 語彙にありません。"
+                        "初回使用時に extension として作成されます。"
                     )
         else:
-            st.info("KMDS vocabulary not loaded (ncmrd_schema_tanaka.json missing?).")
-
-        st.divider()
-
-        # --- KMDS record viewer / flat-table editor ---
-        st.markdown("#### KMDS record viewer / editor")
-        st.caption(
-            "既存の `<paper>_kmds/paper.json` を平テーブルで開いて手修正、"
-            "書き戻し用 JSON をダウンロード。"
-        )
-        rec_file = st.file_uploader(
-            "Upload paper.json", type=["json"], key="kmds_rec_upload"
-        )
-        if rec_file is not None:
-            try:
-                record = json.loads(rec_file.read().decode("utf-8"))
-            except Exception as e:
-                st.error(f"Failed to parse JSON: {e}")
-                record = None
-            if record is not None:
-                try:
-                    from kmds_editor import flatten_record, apply_text_edits
-                    rows = flatten_record(record)
-                    df = pd.DataFrame(
-                        [{"path": ".".join(str(x) for x in r["path"]),
-                          "value": r.get("text_value", "")}
-                         for r in rows]
-                    )
-                    edited = st.data_editor(
-                        df, use_container_width=True, num_rows="fixed",
-                        key="kmds_rec_editor",
-                        column_config={
-                            "path": st.column_config.TextColumn(disabled=True)},
-                    )
-                    if st.button("Apply edits → Download updated JSON",
-                                 key="kmds_apply"):
-                        try:
-                            new_record = copy.deepcopy(record)
-                            edit_rows = []
-                            for r, (_, row) in zip(rows, edited.iterrows()):
-                                edit_rows.append({**r, "text_value": row["value"]})
-                            apply_text_edits(new_record, edit_rows)
-                            st.download_button(
-                                "⬇️ Download updated paper.json",
-                                data=json.dumps(new_record, indent=2,
-                                                ensure_ascii=False).encode("utf-8"),
-                                file_name=f"edited_{rec_file.name}",
-                                mime="application/json",
-                                key="kmds_dl",
-                            )
-                            st.success("Edits applied. Click the download button above.")
-                        except Exception as e:
-                            st.error(f"apply_text_edits failed: {e}")
-                except Exception as e:
-                    st.error(f"kmds_editor failed: {e}")
-
-        st.divider()
-
-        # --- Backend module status (developer diagnostic) ---
-        st.markdown("#### Backend module status")
-        for m in ("vlm_verifier", "kmds_parallel", "kmds_editor",
-                  "kmds_vocab"):
-            try:
-                __import__(m); st.write(f"✅ `{m}`")
-            except Exception as e:
-                st.write(f"❌ `{m}`: {e}")
+            st.info("KMDS 語彙が読み込めません "
+                    "(ncmrd_schema_tanaka.json 欠落?)")
 
 
 def _render_scopus_harvest_queue():
@@ -5659,11 +6656,10 @@ def main():
 
     _render_scopus_harvest_queue()
 
-    (tab_vlm, tab_paper, tab_browser, tab_pdf) = st.tabs([
+    (tab_vlm, tab_paper, tab_browser) = st.tabs([
         "✨ Claude + KMDS",
         "📄 Paper → wpd-auto",
         "📊 データブラウザ",
-        "📄 PDF Gallery",
     ])
     with tab_vlm:
         vlm_kmds_tab()
@@ -5671,8 +6667,6 @@ def main():
         paper_to_wpda_tab(config)
     with tab_browser:
         data_browser_tab()
-    with tab_pdf:
-        pdf_gallery_tab(infer_module, chartdete_module, config)
 
 
 if __name__ == "__main__":
