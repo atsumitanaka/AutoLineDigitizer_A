@@ -27,20 +27,22 @@ extractor, use upstream.
 
 | Step | Where | What |
 |------|-------|------|
-| 1 | Paper → wpd-auto | Drop a PDF, pick figures (MinerU-first panel split) |
-| 2 | Paper → wpd-auto | Auto-register each figure as a wpd-auto project; series are **named from KMDS `sample_markers` via color+shape match** (not `diamond #700` fallback) |
-| 3 | wpd-auto iframe | Human reviews / fixes axes and points |
+| 0 | Scopus Filter page | Classify a Scopus CSV export, CrossRef-gate on CC BY / CC0, arXiv title-fallback for non-OA hits, send the kept DOIs to the Harvest queue |
+| 1 | Claude + KMDS | OA license hard-gate, then Claude / Gemini stream-extracts KMDS JSON from the PDF (paper labels like `Fig. 4a` / `fig4-a` preserved end-to-end) |
+| 2 | Paper → wpd-auto | Pick detected figures (panel-aware labels editable per thumbnail), auto-register each as a wpd-auto project. Series names come from KMDS `sample_markers` via color+shape match, then from `samples[].name` for unresolved ones (no more `triangle #644` noise) |
+| 3 | wpd-auto iframe | Human reviews / fixes axes and points (iframe on NIMS production, or the local dev_proxy proxy for the PR-only Delete Selected Datasets checkbox) |
 | 3.5 | Paper → wpd-auto | Per-graph unit sources (axis_label vs caption vs body), ⚠ flag on disagreements |
-| 4 | Paper → wpd-auto | Bulk-pull data back from wpd-auto into one sorted, orphan-safe DataFrame |
+| 4 | Paper → wpd-auto | Bulk-pull data back into one DataFrame keyed by panel label (`"Fig. 4a"` et al). sample_name overwritten with KMDS canonical. Per-series x,y CSV ready for SD2 paste |
 | 4.1 | Paper → wpd-auto | Per-series KMDS-sample assignment UI (color-match + manual override) |
-| 4.5 | Paper → wpd-auto | **SI unit conversion via Pint** — same base units SD2 stores (A, m, kg, s, K, mol) |
-| 5 | Paper → wpd-auto | Overlay this paper on the public Starrydata cache for the matching `(prop_x, prop_y)` pair |
-| — | Data Browser | Browse the local DuckDB, edit extracted points in StarryDigitizer, clean up orphan rows |
-| — | Claude+KMDS | Call Claude / Gemini on the PDF to produce the KMDS JSON that drives everything above |
+| 4.5 | Paper → wpd-auto | **Starrydata canonical unit conversion** via Pint `.to(target)` with `kmds_vocab.unit_of(quantity)` as the target (µV/K for Seebeck, mA·h/g for specific capacity, …). Falls back to SI base when no canonical is known |
+| — | データブラウザ | Browse the per-user DuckDB + `🧾 作業ログ` (extraction_log: who did what and when) |
+| — | — | Session cache (`~/Documents/FigHarvest/session_cache/<user>/<pdf_hash>.json`) — reupload the same PDF and labels / pids / KMDS / Pulled df all come back |
+| — | sidebar (opt-in) | Private GitHub mirror of the session cache per paper (bridge until starryai consolidation) |
 
-Everything lives in `~/Documents/FigHarvest/<user>.duckdb` +
-`~/Desktop/<paper>_kmds/`;
-no cloud writes are made without an explicit button.
+Everything lives in `~/Documents/FigHarvest/`:
+`<user>.duckdb` (papers + samples + measurements + curve_points + extraction_log)
+and `session_cache/<user>/*.json` (per-paper working state).
+No cloud writes happen without the opt-in GitHub mirror.
 
 ## 🚀 チームメンバー向けセットアップガイド (日本語)
 
@@ -174,15 +176,24 @@ streamlit run src/FigHarvest.py --server.port 8502 --server.address 127.0.0.1
    - Finder の「書類 → FigHarvest」で中身が確認できます
 2. **🤖 AI 自動抽出**: プロバイダ (Claude / Gemini) を選んで API キーを
    入力 — ブラウザセッションのみに保持、ディスクには書きません
-3. **🔗 wpd-auto バックエンド**: 下表から構成を選んで入力
+   - `.strip()` 済なので末尾改行による `invalid x-api-key` にならない
+   - env `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` からの自動読込にも対応
+3. **🔗 wpd-auto バックエンド**: 2 択
 
-| 構成 | モード | iframe URL | API URL | 用途 |
-|---|---|---|---|---|
-| **A. 一番簡単** | `NIMS production` | (自動) | (自動) | NIMS 本番の wpd-auto をそのまま使う。Delete Selected Datasets 等 PR 機能は使えない |
-| **B. PR 機能あり (推奨)** | `Custom…` | `http://localhost:8080/wpd-auto/` | `http://localhost:8080/wpd-auto/` | 要: 後述の `dev_proxy.py` 起動 (もしくは launchd 登録)。ローカル dist 配信 + NIMS backend へ同一オリジンで中継 |
-| C. フル NIMS 直叩き (非推奨) | `Harvest UI + NIMS API` | localhost:8090 | NIMS | ブラウザから直接 NIMS API を叩くため **CORS で保存不可**。proxy なしだと "Saving on the server is off" が出る |
+| モード | iframe URL / API URL | 用途 |
+|---|---|---|
+| **NIMS production** | 両方とも `http://starryai.nims.go.jp/wpd-auto/` | NIMS 本番をそのまま使う。Delete Selected Datasets 等 PR 機能は使えないが追加プロセス不要 |
+| **ローカル proxy (PR 機能あり)** | 両方とも `http://localhost:8080/wpd-auto/` | 下記 `dev_proxy.py` 起動が前提。ローカル dist (PR 版) 配信 + NIMS backend へ同一オリジンで中継 |
+
+4. **☁️ GitHub バックアップ** (任意): PAT を貼ると KMDS JSON / Pulled CSV
+   / session.json / meta.json が自分の private repo に自動 push される
+   個人向けバックアップ。チーム集約は starryai 移行時に WS 側で行う
+   予定。無くても動作に影響なし
 
 これで Paper → wpd-auto タブに PDF をドロップすれば解析開始できます。
+OA (CC BY / CC0) でない論文は商用 LLM への送信が **hard block** されます
+— arXiv preprint があれば Scopus Filter ページの arXiv fallback で探すか、
+別ソース (sciengine 等) で OA 版の DOI を再入力してください。
 
 ### ローカル wpd-auto + NIMS バックエンド (reverse proxy)
 
@@ -206,9 +217,8 @@ python3 dev_proxy.py
   透過転送 (`WPD_UPSTREAM` 環境変数で切替可)
 
 FigHarvest 側サイドバー:
-1. **モード** → `Custom…`
-2. **iframe URL**: `http://localhost:8080/wpd-auto/`
-3. **API URL**: `http://localhost:8080/wpd-auto/`
+- **モード** → `ローカル proxy (PR 機能あり)` を選ぶだけ
+- URL はこのモードに固定されているので手入力不要
 
 ### macOS: launchd で自動起動
 
@@ -356,8 +366,36 @@ conda activate LineFormer && pip install -r requirements.txt
   インストール (`xcode-select --install`) が必要なことがあります
 - **wpd-auto iframe が読めない**: NIMS ネットワーク内か、
   NIMS VPN 接続中かを確認
+- **Claude で `invalid x-api-key` (HTTP 401)**: サイドバーのキー欄を
+  完全に空にしてから貼り直し。それでも失効なら
+  <https://console.anthropic.com/settings/keys> で再発行
+- **Claude で `ConnectionResetError`**: 大きい PDF + NIMS proxy の
+  長時間 TLS セッション切断。コード側で streaming + retry 済みなので
+  数回自動復帰、4 回失敗なら PDF サイズを下げる (`gs -dPDFSETTINGS=/ebook`)
+- **wpd-auto iframe に "Saving on the server is off"**: ローカル
+  proxy モード選択時に `dev_proxy.py` が起動していない。launchd 登録
+  済なら `launchctl list | grep jp.nims` で PID 確認
+- **LineFormer load failed (mmcv/torch)**: 旧ワークフロー専用なので
+  現行の Paper → wpd-auto / Claude + KMDS には無影響。サイドバーには
+  出ないが、サーバログには残る
 - **その他**: この README の下部 (英語) にも記述あり、または
   チーム Slack / GitHub issue で質問してください
+
+### セキュリティメモ
+
+- **OA 限定**: CC BY / CC0 でない論文は Claude / Gemini への送信が
+  hard block されます (`consent = False` 強制)
+- **API キー**: `st.session_state["_ai_key"]` にのみ、ディスクには
+  書きません。`strip()` 済なので改行による false 401 なし
+- **DB**: `~/Documents/FigHarvest/<user>.duckdb` に per-user 分離
+- **session_cache**: 同じく per-user 分離
+  (`~/Documents/FigHarvest/session_cache/<user>/`)
+- **作業ログ**: `extraction_log` テーブル (データブラウザの 🧾
+  作業ログ expander) に append-only
+- **GitHub mirror** (opt-in): PAT は session のみ、repo は private
+  推奨。OA 以外の論文 PDF は push されない (CrossRef で事前判定)
+- **Streamlit bind アドレス**: `127.0.0.1` のみ (`run.sh` / plist 両方)
+  — 同じ Wi-Fi 上の他人から到達不可
 
 ---
 
@@ -366,13 +404,16 @@ conda activate LineFormer && pip install -r requirements.txt
 | Thing | Why | Where |
 |-------|-----|-------|
 | `LineFormer` conda env (Python 3.8) | Streamlit app + pint + duckdb + opencv + requests | `conda create -n LineFormer python=3.8 && pip install -r requirements.txt` |
-| wpd-auto backend | Steps 2-4 digitize via the NIMS intranet wpd-auto service at `http://starryai.nims.go.jp/wpd-auto/` | NIMS intranet only |
-| Claude / Gemini API key | Claude+KMDS tab calls one of them to turn a PDF into a KMDS JSON | Settings panel in-app (session-only); optional env var `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` |
-| LineFormer + ChartDete model weights | Only needed if you also want local line/axis extraction (optional — wpd-auto handles the main path) | See [upstream release page](https://github.com/adityaaa-IIT-BHU/AutoLineDigitizer/releases/latest) for `iter_3000.pth` + `checkpoint.pth` |
+| wpd-auto backend | Figure digitization in Steps 2-4 is server-side at `http://starryai.nims.go.jp/wpd-auto/` | NIMS intranet only |
+| Claude / Gemini API key | Claude+KMDS tab calls one of them to stream KMDS JSON out of a PDF | Sidebar (session-only, never written to disk); optional env var `ANTHROPIC_API_KEY` / `GEMINI_API_KEY` |
+| NIMS CA bundle + proxy | Required when running on NIMS LAN — launchd / systemd units need `HTTPS_PROXY=http://proxyout.nims.go.jp:8888` and `REQUESTS_CA_BUNDLE=~/Documents/nims_combined_cacert.pem` | See the launchd plist template above |
+| LineFormer / ChartDete weights | **Not needed** — removed from the UI. The old Single-image and PDF Gallery tabs are gone; wpd-auto backend does the digitization | — |
 
-The data browser's point editor uses our StarryDigitizer fork
-([atsumitanaka/starry-digitizer](https://github.com/atsumitanaka/starry-digitizer)),
-already deployed at <https://starry-digitizer.vercel.app/>.
+GitHub mirror (optional, sidebar):
+- A GitHub Classic PAT with `repo` scope on your private backup repo.
+- Fine-grained PATs work too but need the org admin to approve access
+  on organization-owned repos. See the sidebar "接続テスト" button
+  for diagnostics.
 
 ## Running
 
@@ -395,21 +436,38 @@ to your own machine.
 
 `src/ald_db.py` creates / migrates a DuckDB at
 `~/Documents/FigHarvest/<user>.duckdb` (per-user file, name picked from
-the sidebar 👤 ユーザー input) with four tables:
+the sidebar 👤 ユーザー input) with five tables:
 
 ```
-papers        (doi, title, journal, year, authors_json, abstract,
-               source_json, ingested_at)
-samples       (paper_doi, sample_local_id, name, mixing_type,
-               components_json, process_json, description)
-measurements  (paper_doi, sample_local_id, fig, page, series_label,
-               prop_x, unit_x, prop_y, unit_y,
-               kmds_figure_id, kmds_graph_id, n_points,
-               figure_image BLOB, edited_by_user BOOLEAN,
-               ingested_at)
-curve_points  (paper_doi, sample_local_id, fig, series_label,
-               point_order, x, y)
+papers          (doi, title, journal, year, authors_json, abstract,
+                 source_json, ingested_at)
+samples         (paper_doi, sample_local_id, name, mixing_type,
+                 components_json, process_json, description)
+measurements    (paper_doi, sample_local_id, fig, page, series_label,
+                 prop_x, unit_x, prop_y, unit_y,
+                 kmds_figure_id, kmds_graph_id, n_points,
+                 figure_image BLOB, edited_by_user BOOLEAN,
+                 ingested_at)
+curve_points    (paper_doi, sample_local_id, fig, series_label,
+                 point_order, x, y)
+extraction_log  (ts, user, action, doi, license_status, provider, model,
+                 pdf_name, pdf_hash, details JSON, client_user)
 ```
+
+`extraction_log` is the append-only audit trail viewable from the
+データブラウザ tab (🧾 作業ログ expander). Events recorded:
+
+| action | when |
+|---|---|
+| `license_blocked` | OA gate rejected the DOI (dedup'd per (doi, status) within one session) |
+| `ai_extract_ok` / `ai_extract_fail` | Claude / Gemini extraction done or failed |
+| `wpd_auto_create` | Step 2 batch posted figures to wpd-auto |
+| `wpd_auto_pull` | Step 4 pulled wpd-auto results back |
+| `db_ingest` | Step 📥 wrote the paper into the DuckDB |
+
+`client_user` is reserved for a future authenticated deployment (nginx
+basic auth or NIMS SSO surfaces a trusted identity); for now it equals
+`user`.
 
 - `papers.source_json` keeps the raw KMDS JSON for round-trip
   inspection.
@@ -461,63 +519,57 @@ auto-name the datasets that wpd-auto brings back (otherwise you get
 hand). Prompt (`src/extraction_prompt.md`) tells the LLM to fill this
 whenever the legend is visible.
 
-## SI unit conversion
+## Unit conversion
 
-Step 4.5 runs every pulled value through Pint's `to_base_units()` so
-your paper's data lands in the same SI base-unit frame as Starrydata2's
-backend (A, m, kg, s, K, mol — see
-[SD2's physics_pint.py](https://github.com/starrydata/starrydata2/blob/main/python/physics_pint.py)
-for the reference implementation).
+Step 4.5 converts every pulled `(x, y)` into the **Starrydata2 canonical
+unit for the property** — not just the SI base — so Section 5's overlay
+and any downstream DB query lines up with SD2's stored values.
+
+For each axis:
+1. Read `axis.quantity` from KMDS (e.g. `Seebeck coefficient`).
+2. `kmds_vocab.unit_of(quantity)` returns the canonical unit from the
+   KMDS schema (e.g. `µV K⁻¹` for Seebeck, `mA h g⁻¹` for specific
+   capacity, `mA cm⁻²` for current density).
+3. `_to_canonical()` calls Pint `Quantity(v, raw).to(target)` to get
+   the numeric factor (`V/K → µV/K` multiplies by 1e6, `W/m/K² → µW/cm/K²`
+   by 1e4, `C → mA h` by 1/3.6, …).
+4. When no canonical is known for that property, falls back to
+   `_to_si()` (Pint `to_base_units()`) so the value still has a
+   well-defined dimension.
 
 Handled specifically:
 
 - **KMDS TeX notation** → Pint-parseable (`mu V K^{-1}` → `uV * K**-1`;
   `W m^{-1} K^{-1}` → `W * m**-1 * K**-1`; `mu Omega cm` → `uohm * cm`).
+- **`µ` (U+00B5)** collapsed into the next token so Pint doesn't
+  decode `µ V K^-1` as `micron * volt / kelvin`.
 - **`emu`** as a custom unit: `1e-3 A·m²` (matches SD2).
 - **CGS electromagnetic units** (Oe / kOe / G / kG) intercepted before
-  Pint so `to_base_units` returns A/m or T, not CGS-Gaussian pseudo-SI
-  (`kg^0.5 / m^0.5 / s`). Mirrors SD2's manual table.
+  Pint so conversions yield A/m or T, not CGS-Gaussian pseudo-SI.
 - **Non-physical labels** (`arb. u.`, `a.u.`, `-`, empty) → dimensionless.
 - **`%`** → `0.01 dimensionless`.
 
-Formulas are extracted from `axis.unit` only; `axis['SI conversion']`
-is no longer evaluated (Pint derives the conversion itself).
-
-## Point editing round-trip
-
-From the Data Browser, picking a fig gives a `⬇ 編集用 ZIP` button.
-Open <https://starry-digitizer.vercel.app/>, load the ZIP via the
-folder icon, edit points, save — the saved ZIP auto-downloads, drop it
-back into the uploader and the fig's `curve_points` are replaced,
-flagging the rows `edited_by_user=TRUE` so the next ingest won't
-clobber them.
-
-Works even without the original figure image (a white 1000×800 is
-synthesized), though with `figure_image` stored the background
-matches.
-
-## Companion fork
-
-[`atsumitanaka/starry-digitizer`](https://github.com/atsumitanaka/starry-digitizer)
-is a fork of [`t29mato/starry-digitizer`](https://github.com/t29mato/starry-digitizer)
-with a `postMessage` bridge on both load (`load-project`) and save
-(`starrydigitizer-saved`). Vercel deploys from `main`; production URL
-<https://starry-digitizer.vercel.app/>.
+The conversion table shown in the UI (quantity x / unit x (raw) / unit x
+(canonical) / unit x (変換後)) warns via ⚠️ when `fig_num` can't be
+matched to any KMDS figure, listing the KMDS-side figure ids so you can
+spot the mismatch.
 
 ## File map
 
 ```
 src/
-  app.py                             Streamlit app (tabs, UI, pipeline glue)
-  ald_db.py                          DuckDB local accumulator + ingest()
+  FigHarvest.py                      Streamlit app (tabs, UI, pipeline glue)
+  ald_db.py                          DuckDB local accumulator + ingest() + log_action()
   pdf_figures.py                     PDF figure extraction
-  chartdete_infer.py                 ChartDete + EasyOCR axis detection
+  chartdete_infer.py                 ChartDete + EasyOCR axis detection (legacy)
   marker_extractor.py                Scatter-marker extraction helpers
-  starrydata3_client.py              Starrydata3 upload client
+  starrydata3_client.py              Starrydata3 upload client (CLI only)
   kmds_vocab.py                      KMDS vocabulary lookup / extension
   kmds_editor.py                     Flatten / edit / re-nest KMDS records
   kmds_parallel.py                   Parallel KMDS extraction orchestrator
   vlm_verifier.py                    VLM-based KMDS field verifier
+  license_utils.py                   CrossRef / Unpaywall / arXiv helpers (shared with Scopus_Filter)
+  github_sync.py                     Optional private-repo mirror (opt-in sidebar)
   extraction_prompt.md               Prompt for Claude/Gemini KMDS extraction
   publication_extension_v15.2.5_nullable.json
                                      KMDS extension schema (fork-local)
@@ -527,6 +579,10 @@ src/
   kmds_viewer.html                   Standalone KMDS JSON viewer
   mineru_runner/                     MinerU wrapper for panel-split layout
   mineru_layout/                     Shared bbox / layout helpers
+  pages/
+    Scopus_Filter.py                 Scopus CSV classifier + OA filter + arXiv fallback
+.github/
+  workflows/aggregate-all-data.yml   user/** → all_data/ consolidation (when GitHub mirror is on)
 local_kmds.json                      Small KMDS fixture for local testing
 CHANGELOG.md                         Per-session change log
 ```
